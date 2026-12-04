@@ -1,0 +1,859 @@
+Zero-Regression Feature Integration Skill for Claude Code
+
+Adding a new feature to an active app or website without breaking existing functionality requires pairing a structured, compaction-resilient SKILL.md workflow with deterministic process-level guardrails. Below is a complete, ready-to-deploy adding-features-safely skill package engineered to Claude Code's 2026 Agent Skills specification1. It includes the core SKILL.md file (kept strictly under 200 lines so it survives context compaction cleanly), three on-demand domain playbooks for backend/database, frontend/UI, and legacy/monorepo code, two deterministic hook scripts (PreToolUse and Stop), a project-level .claude/settings.json configuration, a .worktreeinclude file, and a strictly read-only regression auditor subagent2.
+The central engineering rule documented in Anthropic's Claude Code best practices is the separation between non-deterministic instructions and deterministic enforcement8.
+
+A SKILL.md file shapes how Claude investigates blast radius, designs additive interfaces, writes characterization tests, and verifies real browser flows, yet written prompts remain advisory—the model can rationalize shortcuts or drop constraints deep in a long session8. Hard invariants that admit zero exceptions—blocking prisma migrate reset, preventing edits to .env or existing database migrations, stopping test-suite tampering (.skip), and refusing to let Claude declare completion while builds or tests fail—must run outside the model loop via executable hooks and permission deny rules8.
+
+Everything below is formatted for direct copy-paste deployment into .claude/skills/adding-features-safely/ (project scope, committed to Git so your entire team inherits the protection) or ~/.claude/skills/adding-features-safely/ (personal scope, active across every repository on your machine)1. Using progressive disclosure, only lightweight trigger metadata loads at session startup, the core SKILL.md loads when feature work begins, and specialized checklists consume zero context tokens unless the feature touches those specific layers2.
+
+Architecture of the Zero-Regression Skill Package
+To guard every feature without bloating Claude's context window or slowing down unrelated prompts, the adding-features-safely package relies on a four-layer defense-in-depth architecture mapped directly onto Claude Code's native extensin primitives2.
+
+Claude Code loads skill extensions in three progressive tiers so detailed engineering checklists do not crowd everyday chat sessions2:
+Tier 1 (Always-on Metadata): At startup, Claude Code preloads only name, description, and when_to_use (roughly 100 tokens per skill) into the system prompt's skill listing, governed by a dynamic listing budget of 1% of the context window and a 1,536-character truncation cap on combined description + when_to_use text13.
+Tier 2 (Rendered SKILL.md Body): When you invoke /adding-features-safely or submit a feature prompt matching its description, Claude loads the full SKILL.md body once into the conversation13. Staying well below Anthropic's recommended 500-line and 5,000-token ceiling ensures strong adherence and allows the entire instruction set to survive auto-compaction, which re-injects invoked skills up to 5,000 tokens per skill within a 25,000-token combined cap (dropping oldest skills first)2.
+Tier 3 (Bundled References and Scripts): Markdown checklists in references/ and executable scripts in scripts/ carry zero context cost until Claude explicitly reads a relevant file or executes a script via Bash2.
+Placing each safeguard in the right Claude Code primitive eliminates both context bloat and silent bypass gaps8:
+
+Rule Category
+Claude Code Mechanism
+File Path in Repository
+Enforcement Guarantee & Context Cost
+Core 7-gate feature workflow & invariants
+Skill Body (Tier 2)
+.claude/skills/adding-features-safely/SKILL.md
+Model-guided; ~100 tokens at startup; loaded on invocation well within the 5,000-token ceiling13
+API, DB migration, & webhook compatibility rules
+On-Demand Reference (Tier 3)
+.claude/skills/adding-features-safely/references/backend-api-db-safety.md
+Model-guided; 0 tokens until backend/DB files touched2
+UI props, CSS isolation, routing, & browser sweep
+On-Demand Reference (Tier 3)
+.claude/skills/adding-features-safely/references/frontend-ui-state-safety.md
+Model-guided; 0 tokens until frontend/UI files touched2
+Legacy characterization tests & monorepo blast radius
+On-Demand Reference (Tier 3)
+.claude/skills/adding-features-safely/references/legacy-and-monorepo-safety.md
+Model-guided; 0 tokens until legacy/monorepo touched2
+Blocking destructive DB/Git commands, .env edits, & .skip tampering
+PreToolUse Command Hook + Deny Rules
+.claude/skills/adding-features-safely/scripts/guard-destructive.sh wired in .claude/settings.json
+Deterministic from turn 1 (including Auto and bypass modes); 0 context tokens unless triggered10
+Preventing premature "Done" when tests/types/builds fail
+Stop Command Hook
+.claude/skills/adding-features-safely/scripts/verify-before-stop.sh wired in .claude/settings.json
+Deterministic at turn end (with stop_hook_active loop guard); 0 context tokens on pass6
+Eliminating self-grading bias on final diff & regressions
+Independent Read-Only Subagent
+.claude/agents/regression-auditor.md
+Isolated fresh context window; Write/Edit/MultiEdit stripped; keeps main context clean4
+Isolating risky feature edits from main working tree
+Git Worktree + Untracked File Sync
+.worktreeinclude (project root)
+OS/Git filesystem isolation; copies gitignored .env safely into worktrees7
+
+Two platform mechanics explain why hooks belong in .claude/settings.json rather than solely inside SKILL.md frontmatter. First, skill frontmatter hooks do not register until after the skill is invoked, leaving your repository unprotected on earlier turns; moreover, organizations enabling strictPluginOnlyCustomization disable project skill frontmatter hooks—and, as documented by practitioner guides for Claude Code v2.1.304+, strip allowed-tools pre-approval from non-plugin skills declaring hooks21. Second, frontmatter portability differs across Anthropic surfaces: Claude Code recognizes 20 YAML fields3, whereas practitioner tests report that uploading a skill to claude.ai or the hosted Skills API accepts only six open-standard fields (name, description, license, compatibility, metadata, allowed-tools) and rejects others29. The SKILL.md below leverages Claude Code's native capabilities and notes the exact lines to trim if you also share it via claude.ai.
+The Complete Production SKILL.md File
+The core skill structures every feature addition into seven sequential verification gates. Following Anthropic's updated Claude Code best practices—which advise dropping ALL-CAPS emphasis (IMPORTANT), "think hard," and "don't be lazy" workarounds written for older models8—alongside obra/superpowers's July 2026 removal of persuasion fluff30, the file leads with crisp standing invariants, a live Git preflight snapshot, a copyable checklist, and an anti-rationalization table positioned near the top so the strictest rules survive context compaction2.
+
+Save the file below to .claude/skills/adding-features-safely/SKILL.md. Keep the opening --- on line 1 with no leading blank lines or comments, because Claude Code ignores YAML frontmatter that does not begin on line 1 and skips unrecognized keys without raising an error22.
+name: adding-features-safely description: Implements new features in existing applications and websites without breaking existing behavior, APIs, database schemas, UI layouts, or tests. Use when adding features, pages, components, endpoints, migrations, or integrations to an active codebase where zero regressions are required. when_to_use: Trigger when the user asks to add a feature, build a new page or screen, add an API endpoint, modify a shared component, update database schema, integrate a third-party service, or says "don't break anything", "keep existing features working", or "zero regressions". argument-hint: "[feature-description-or-spec-path]" allowed-tools: Read, Grep, Glob, LSP, Bash(git status:), Bash(git branch:), Bash(git diff:), Bash(git log:) effort: high disable-model-invocation: false user-invocable: true license: MIT compatibility: Designed for Claude Code v2.1+ with Git; optional Playwright CLI/MCP for web UI verification and oasdiff for OpenAPI checks. metadata: version: "1.0.0" category: "regression-prevention" scope: "full-stack-web-and-app"
+Safe Feature Integration Protocol (Zero-Regression Mode)
+Contents
+Non-Negotiable Invariants
+Live Workspace Snapshot
+Mandatory Progress Checklist
+Gate 0: Preflight, Isolation, and Clean Baseline
+Gate 1: Blast-Radius Map and Scope Contract
+Gate 2: Backward-Compatibility and Additive Design
+Gate 3: Safety-Net Tests Before Code
+Gate 4: Scoped Surgical Implementation
+Gate 5: Fresh CLI and Browser Regression Verification
+Gate 6: Independent Audit and Zero-Regression Report
+Anti-Patterns and Rationalization Traps
+Reference Playbooks
+Non-Negotiable Invariants
+Apply these standing rules on every turn of this session without exception:
+Evidence before claims: Never claim tests pass, builds succeed, or existing features remain unbroken without running fresh CLI verification commands after the final edit and quoting exact exit codes and pass/fail counts.
+Additive by default: Never rename, remove, or alter the type, validation strictness, or semantics of existing API fields, database columns, component props, routes, or persisted client state in a single change.
+Zero unsolicited refactoring: Never clean up, reformat, or "improve" code outside the approved Scope Contract. Mixing feature work with unrelated refactors muddies diffs and breaks rollback safety.
+Never silence failures: Never add .skip, .only, @unittest.skip, #[ignore], loosen existing assertions, or delete tests to make a suite green.
+Zero destructive database or Git shortcuts: Never execute prisma migrate reset, prisma db push --force-reset, --accept-data-loss, drizzle-kit push --force, DROP TABLE, TRUNCATE, git reset --hard, or git push --force. Never point local commands at remote or production databases.
+Three-strike thrash halt: If the same build, typecheck, or test error persists across three consecutive fix attempts, stop editing immediately, present the exact error and root-cause hypotheses, and ask the user for direction.
+Live Workspace Snapshot
+Feature target: $ARGUMENTS
+Current branch: !`git branch --show-current 2>/dev/null |
+| true`
+Working tree status: !`git status --short 2>/dev/null |
+| true`
+Recent commits: !`git log --oneline -n 5 2>/dev/null |
+| true`
+Mandatory Progress Checklist
+Copy this checklist into the first working message and update each box strictly after completing its verification gate:
+[ ] Gate 0: Isolated branch/worktree confirmed; baseline checks recorded
+[ ] Gate 1: Full blast radius mapped; Scope Contract and Do-Not-Touch list approved
+[ ] Gate 2: Backward-compatibility and additive design verified against relevant reference playbooks
+[ ] Gate 3: Characterization tests (for touched untested code) and failing feature tests written
+[ ] Gate 4: Scoped implementation completed with incremental checks after each edit batch
+[ ] Gate 5: Full CLI suite, build, and real-browser/adjacent-route checks passed fresh after final edit
+[ ] Gate 6: Independent diff audit passed; Zero-Regression Report and rollback plan delivered
+Gate 0: Preflight, Isolation, and Clean Baseline
+Protect main branches and dirty trees: If the snapshot above shows main, master, or production—or unrelated uncommitted changes—stop and propose creating a feature branch or isolated worktree (claude --worktree or EnterWorktree) before editing any file.
+Discover authoritative project commands: Inspect package.json, Makefile, pyproject.toml, Cargo.toml, go.mod, or CI workflows to find exact commands for typecheck, lint, unit/integration tests, and production build.
+Run the baseline before touching code: Execute typecheck, lint, build, and relevant tests before any edit.
+Record exact pass/fail/skip counts and exit codes.
+List any pre-existing failing tests by exact name so final verification proves zero new regressions and never hides failures by omission.
+Verify environment hygiene: Confirm local commands target local/test environments only. Never read, print, or modify .env or secret files.
+Gate 1: Blast-Radius Map and Scope Contract
+Do not edit any file until the blast radius is explicitly mapped.
+Trace all direct and transitive callers: For every existing function, hook, store, API handler, middleware, CSS rule, shared component, or DB model you plan to touch:
+Use LSP (find references / go to definition) where available, backed by Grep across the repository—including dynamic imports, configs, route tables, cron jobs, queues, and tests.
+In monorepos, load references/legacy-and-monorepo-safety.md and compute affected packages (turbo --filter=...[origin/main] or nx affected).
+Resolve ambiguity before coding: If requirements, edge cases, failure states, or backwards-compatibility expectations are unclear, pause and clarify with AskUserQuestion or Plan Mode rather than guessing silently.
+Publish a concise Scope Contract before the first edit:
+Files to create: exact paths.
+Files to modify: exact paths and the narrow surgical change in each.
+Downstream consumers identified: callers, routes, portals, or packages depending on modified files.
+Out-of-Scope / Do-Not-Touch list: adjacent modules, lockfiles, existing migrations, and shared primitives that must stay untouched.
+Rollback path: exact revert command or feature-flag kill switch.
+Wait for user confirmation on the Scope Contract whenever the change touches shared components, core state, authentication, billing, public API contracts, database schemas, or more than five files.
+Gate 2: Backward-Compatibility and Additive Design
+Load only the domain playbook(s) relevant to the files in your Scope Contract:
+Touching APIs, schemas, webhooks, ORMs, or SQL? Read references/backend-api-db-safety.md.
+Touching UI components, CSS, routes, middleware, or browser storage? Read references/frontend-ui-state-safety.md.
+Touching untested legacy code, monorepo shared packages, or high-risk rollouts? Read references/legacy-and-monorepo-safety.md.
+Apply these universal compatibility gates across all stacks:
+Additive-only interfaces: Add new endpoints, optional request parameters, response fields, optional component props with behavior-preserving defaults, and nullable database columns.
+Preserve existing defaults and quirks: Under Hyrum's Law, existing consumers may depend on undocumented field order, error phrasing, or null handling. Never alter existing behavior outside the feature request.
+Feature-flag high-blast-radius additions: If the feature touches core flows (checkout, auth, navigation, home feed, billing) or requires multi-step rollout, gate it behind a default-off feature flag so code deploys dark and disables immediately without redeploying.
+Zero phantom dependencies: Confirm every imported package already exists in the manifest/lockfile. Never install new third-party dependencies without explicit user approval and version verification.
+Gate 3: Safety-Net Tests Before Code
+Pin existing behavior first (untested touched files): If an existing file you must modify lacks automated tests, write characterization tests capturing what it currently does (exact return values, side effects, edge outputs) without changing production code yet. Run them and verify they pass on unchanged code.
+Write failing feature tests next: Write targeted tests covering happy path, invalid inputs, authorization boundaries, and error handling. Run them and verify they fail because the feature is missing—not due to typos or broken imports.
+Keep tests honest:
+Derive expected values by hand or static fixtures; never compute expected values using the production helper under test.
+Assert on real observable behavior and state transitions, not mocked internals or mock call counts.
+Mentally mutate one line of your feature (wrong branch, missing validation, empty return): at least one test must fail.
+Gate 4: Scoped Surgical Implementation
+Stay strictly inside the Scope Contract: If an unforeseen file outside the contract must change, pause, update the blast-radius map, and explain why before editing it.
+Small, verifiable batches: Implement one cohesive unit at a time and run targeted typecheck and affected tests after every edit batch.
+Respect shared boundaries:
+Scope new CSS tightly (CSS Modules, utility classes, or explicit @layer); never alter global selectors or shared layout containers for a single feature.
+Preserve route registration precedence (static routes before dynamic/wildcard routes) and middleware ordering.
+Version any persisted localStorage/IndexedDB state change with safe fallback parsing for older stored payloads.
+Track progress cleanly: For multi-step features spanning many files, track discrete units with TaskCreate/TaskUpdate (or a structured JSON checklist) so no step is dropped across compaction.
+Gate 5: Fresh CLI and Browser Regression Verification
+Execute all applicable checks fresh after the very last edit:
+CLI is the sole authority: Editor/LSP diagnostics are cached views and advisory only. Run authoritative CLI commands (tsc --noEmit, linter, full test suite, production build) and check exit codes directly.
+Read the complete runner verdict—never only the last line: Runners like Playwright and Vitest often print passed after failed. Inspect exit code AND exact failed, passed, and skipped counts. Report every failure—including pre-existing ones—by name.
+Run the full blast-radius test matrix:
+New feature unit/integration tests.
+All existing tests in touched modules AND every downstream dependent identified in Gate 1 (or monorepo affected suite).
+API contract diff (oasdiff breaking) if OpenAPI/schema specs changed.
+Production build (exit 0 required; passing lint does not prove compilation).
+Verify live web/app UI in a real browser (mandatory for website/frontend changes):
+A clean build or curl check does NOT verify UI rendering, hydration, or client routing.
+Connect to the local dev server and drive changed routes via Playwright (CLI or MCP) or Claude Desktop's Browser pane.
+Execute new feature interactions, assert expected DOM outcomes, and confirm zero console.error, pageerror, and unexpected 4xx/5xx network responses.
+Run an Adjacent-Route Regression Sweep (up to 5 routes importing changed components, sharing a modified layout, or root / if shared utilities changed): verify network idle, zero console/page errors, and intact layout.
+When testing stateful UI against in-memory mocks, navigate via in-app links/router rather than full page.goto() reloads that wipe mock state.
+Gate 6: Independent Audit and Zero-Regression Report
+Self-grading misses subtle regressions. Before finishing:
+Run an independent review of the diff: Inspect git diff --stat and git diff against the Gate 1 Scope Contract. For medium or large changes, delegate a read-only audit to the regression-auditor subagent (or run /code-review) to check for silent deletions, broken callers, unhandled edge cases, or out-of-scope edits.
+Verify zero unintended artifacts: Confirm no stray temporary files, debug logs, commented-out blocks, unapproved lockfile edits, or modified .env files remain in git status.
+Deliver the structured Zero-Regression Report:
+Verification Section
+Required Evidence
+Scope & Diff Summary
+Exact files created/modified vs. approved Scope Contract; confirmation of zero out-of-scope edits
+Blast-Radius Coverage
+Downstream callers, shared components, routes, or monorepo packages verified
+Compatibility Checks
+Additive API/DB/UI/storage confirmation (and feature flag name if gated)
+Fresh CLI Verification
+Exact commands run after final edit, exit codes, and full pass/fail/skip counts
+Browser & Adjacent Sweep
+Verified routes, tested interactions, adjacent routes checked, and console/network error count
+Rollback Plan
+Exact one-step revert command, feature-flag kill switch, or worktree discard command
+
+Never auto-push, auto-merge, or deploy: Leave clean, review-ready changes and wait for explicit user sign-off.
+Anti-Patterns and Rationalization Traps
+Excuse or Shortcut
+Why It Causes Regressions
+Mandatory Rule
+"It's a small tweak, skip blast-radius check"
+Shared utilities and CSS cascade silently break distant pages
+Always trace references before editing shared code
+"Linter passed, so build is fine"
+Linters do not check compilation, types, or bundle imports
+Run authoritative typecheck and production build
+"Tests passed earlier before my tiny cleanup"
+Any edit after a run invalidates the prior proof
+Re-run full verification fresh after the final edit
+"Just rename the column/field cleanly"
+Running instances and old clients crash on missing names
+Use expand-and-contract or additive fields with defaults
+"I'll clean up this ugly function while here"
+Unsolicited refactors hide regressions and break clean reverts
+Keep refactors strictly out of feature changes
+"Agent/subagent reported success"
+Subagents miss cross-file impacts or skip assertions
+Verify git diff and CLI exit codes directly
+"Last line says 30 passed"
+Runners print failures above the final pass summary
+Check process exit code and exact failure count
+
+Reference Playbooks
+Load these files on demand—do not preload all of them unless the feature spans every layer:
+Backend, APIs, Webhooks, and Databases: references/backend-api-db-safety.md
+Frontend UI, Shared Components, CSS, Routing, and Browser Verification: references/frontend-ui-state-safety.md
+Legacy Untested Code, Monorepos, and Feature-Flag Rollouts: references/legacy-and-monorepo-safety.md
+Three design details make this SKILL.md work reliably in production Claude Code sessions. First, using $ARGUMENTS rather than a single named positional parameter ensures multi-word feature descriptions passed via /adding-features-safely add coupon code support to checkout arrive intact rather than splitting at the first space13. Second, the three inline !`git ...` commands execute as preprocessing before Claude reads the skill, grounding Turn 1 in real branch and working-tree status without burning a discovery round-trip; each command appends `2>/dev/null |
+| trueand pairs with pre-approved read-onlyBash(git ...)rules inallowed-toolsbecause any non-zero exit code or unapproved permission prompt inside!preprocessing aborts the entire skill invocation [cite: 13, 32]. Note that if your team sets"disableSkillShellExecution": truein settings—or uploads this file toclaude.ai or the hosted Skills API—you should remove the Claude Code extension frontmatter fields (when_to_use, argument-hint, effort, disable-model-invocation, user-invocable), keep descriptionwithin 1,024 characters, and replace the three!lines with plain instructions to rungit status[cite: 2, 13, 29]. Finally, keeping the entireSKILL.md` under 200 lines places it well inside the 500-line / 5,000-token ceiling so the full workflow re-attaches cleanly after auto-compaction2.
+Progressive Disclosure Reference Modules
+Keeping domain-specific checklists in references/ exactly one level deep beneath SKILL.md follows Anthropic's progressive disclosure rule: Claude skips deeply chained links or partially previews long files, whereas flat, one-level references headed by a Table of Contents load reliably on demand at zero startup token cost2.
+Backend, API, Webhook, and Database Safety Reference
+Save to .claude/skills/adding-features-safely/references/backend-api-db-safety.md. This module encodes additive API design33, automated oasdiff contract checks36, webhook signature and idempotency invariants39, and lock-aware zero-downtime database migrations42.
+
+Backend, API, Webhook, and Database Safety Playbook
+
+Contents
+API Backward-Compatibility Rules
+Automated OpenAPI Contract Checking (oasdiff)
+Webhook and Event Compatibility Rules
+Zero-Downtime Database Migrations (Expand-and-Contract)
+Lock-Safe DDL Quick Reference (PostgreSQL and MySQL)
+Forbidden ORM and Database Commands
+
+- Never silence a failing oasdiff gate by editing severity configuration files (oasdiff-levels.txt) to hide an error.
+- If a breaking change is genuinely required by the user, introduce a new API version (e.g., /v2/...) and keep the prior version intact as a thin adapter over the new implementation.
+- Mark any planned deprecation with both deprecated: true and an explicit x-sunset date (YYYY-MM-DD) plus Deprecation / Sunset response headers.
+  Webhook and Event Compatibility Rules
+  Raw payload signature verification first: Verify HMAC/webhook signatures against the exact raw request body bytes before JSON parsing or payload mutation. Never add middleware that alters or re-serializes the body prior to verification.
+  Idempotency is mandatory: Providers deliver webhooks at-least-once and retry on timeouts or 5xx responses. Scope deduplication keys by tenant_id + endpoint + provider event_id (plus payload hash where applicable) and retain keys longer than the provider's max retry window (e.g., 96 hours for a 72-hour retry window).
+  Preserve 2xx acknowledgment semantics: Acknowledge valid webhooks quickly (offload slow work asynchronously) so timeouts do not trigger retry storms.
+  Atomic event publishing: Never dual-write directly to the database and an external queue/webhook outside a transaction; use a transactional outbox pattern so rolled-back writes never emit phantom events.
+  Additive event schemas: Never remove required fields from emitted webhook/queue payloads without bumping the event version (e.g., invoice.paid.v2).
+  Zero-Downtime Database Migrations (Expand-and-Contract)
+  Every intermediate database schema must work simultaneously with both the currently running application version and the newly deployed code. Never bundle schema expansion, backfill, and destructive contraction into a single migration or deploy.
+  Follow the six-step Expand-and-Contract choreography for any column rename, type change, or structural refactor:
+  Expand: Add the new nullable column/table in a standalone additive migration. Old code ignores it.
+  Dual-Write: Deploy application code writing to both old and new structures on every insert/update.
+  Backfill (Out-of-Band Job): Copy existing rows in small keyset-paginated batches (hundreds to low thousands per transaction, resumable via cursor/WHERE new_col IS NULL, throttled for replica lag). Never run large backfills inside a deploy-blocking schema migration.
+  Switch Reads: Verify zero mismatched rows, then deploy code reading from the new structure while dual-writing continues.
+  Stop Writing Old: Deploy code that stops reading and writing the old column (explicitly configure ORM ignored columns such as ActiveRecord ignored_columns so cached schemas do not query it).
+  Contract (Separate Later Deploy): Only after a full deploy cycle confirms zero references and rollback safety, drop the old column in an isolated migration after taking a snapshot.
+  Lock-Safe DDL Quick Reference (PostgreSQL and MySQL)
+  Even a 50ms DDL operation can trigger a total production outage if it queues behind a long-running query (ACCESS EXCLUSIVE lock queue cascade). Always set a short lock timeout and retry rather than waiting indefinitely.
+  Operation
+  Dangerous Pattern (Causes Outage)
+  Safe Zero-Downtime Pattern
+  Any DDL on live table
+  Running DDL without lock timeout
+  SET lock_timeout = '2s'; to '5s' + SET statement_timeout = '30s'; with jittered retry
+  Adding an index
+  CREATE INDEX ... (blocks all writes)
+  CREATE INDEX CONCURRENTLY ... outside a transaction (one index per file; drop INVALID index if failed)
+  Adding a NOT NULL constraint
+  ALTER TABLE ... ALTER COLUMN ... SET NOT NULL (full scan under ACCESS EXCLUSIVE)
+  Add CHECK (col IS NOT NULL) NOT VALID, run VALIDATE CONSTRAINT (SHARE UPDATE EXCLUSIVE), then SET NOT NULL (or Postgres 18 NOT NULL NOT VALID)
+  Adding a foreign key
+  ADD CONSTRAINT ... FOREIGN KEY (locks both tables during full validation)
+  ADD CONSTRAINT ... FOREIGN KEY ... NOT VALID, then VALIDATE CONSTRAINT in a separate step
+  Changing a column type
+  ALTER COLUMN payload TYPE jsonb ... (changes binary representation and rewrites entire table under ACCESS EXCLUSIVE)
+  Full Expand-and-Contract with a new column
+  Adding a column with default
+  Volatile defaults (e.g., random(), clock_timestamp()) rewrite every row
+  Add nullable or non-volatile constant default (catalog-only on PostgreSQL 11+ and MySQL 8.0.29+ ALGORITHM=INSTANT)
+  Modifying existing migration files
+  Editing an already-committed/applied migration
+  Always create a new forward migration; never rewrite applied migration history
+
+When available in the repository, run SQL migration linters (squawk, atlas migrate lint, or Rails strong_migrations) on every new migration file before claiming completion.
+Forbidden ORM and Database Commands
+Never execute any command that bypasses data-loss prompts or resets schemas:
+Prisma: prisma migrate reset, prisma db push --force-reset, prisma db push --accept-data-loss, or prisma db push against non-local DATABASE_URL.
+Drizzle: drizzle-kit drop, drizzle-kit push --force, or drizzle-kit push against non-local databases.
+Rails / Laravel / Django / Knex: rails db:drop, rails db:reset, migrate:fresh, migrate:reset, db:wipe, manage.py flush --noinput, knex migrate:rollback --all.
+Raw SQL / Infra: DROP DATABASE, DROP TABLE, TRUNCATE, DELETE FROM without a verified WHERE clause, terraform destroy on database resources, or direct remote CLI connections (psql -h, mysql -h, mongosh to remote hosts).
+API Backward-Compatibility Rules
+During rolling deployments and mobile/web client lag, older clients continue calling your backend for weeks or months after a deploy. Every feature must keep existing clients functioning without requiring simultaneous upgrades.
+Change Type
+Classification
+Safe Implementation Rule
+Add new endpoint or HTTP route
+Safe (Additive)
+Mount without shadowing existing routes
+Add optional request field
+Safe (Additive)
+Supply a default matching prior behavior when omitted
+Add new response field
+Safe (Additive)
+Assumes Tolerant Reader clients ignoring unknown keys
+Rename or remove response/request field
+Breaking
+Keep old field alongside new one; mark deprecated: true with sunset date; remove only in a new major version
+Change field data type or semantic meaning
+Breaking
+Introduce a new sibling field (e.g., priceMoney beside price) rather than mutating in place
+Make optional request parameter required
+Breaking
+Keep optional with default, or introduce a versioned endpoint (/v2/...)
+Tighten request validation or alter error codes/HTTP statuses
+Breaking
+Existing clients branch on status codes and error strings; preserve contracts or version explicitly
+Add value to a closed response enum
+Potentially Breaking
+Verify clients tolerate unknown enum values or use x-extensible-enum
+Change default sort order or default page size
+Breaking
+Keep defaults identical; expose new ordering/sizing via explicit query parameters
+
+Mandatory behavior check: Unit tests calling service functions directly miss HTTP annotation, serialization, and route-binding regressions. Always test through the real HTTP router/controller layer with frozen v1 response schema assertions.
+Automated OpenAPI Contract Checking (oasdiff)
+If the repository maintains an OpenAPI/Swagger specification (openapi.yaml, swagger.json, etc.), verify zero breaking changes against the base branch before finishing:bash
+Compare committed base spec against working-tree spec (checks uncommitted agent edits)
+oasdiff breaking main:openapi.yaml openapi.yaml --fail-on ERR
+Inspect structural and deprecation changes (including WARN items)
+oasdiff changelog main:openapi.yaml openapi.yaml
+
+- Never silence a failing `oasdiff` gate by editing severity configuration files (`oasdiff-levels.txt`) to hide an error.
+- If a breaking change is genuinely required by the user, introduce a new API version (e.g., `/v2/...`) and keep the prior version intact as a thin adapter over the new implementation.
+- Mark any planned deprecation with both `deprecated: true` and an explicit `x-sunset` date (`YYYY-MM-DD`) plus `Deprecation` / `Sunset` response headers.
+
+## Webhook and Event Compatibility Rules
+
+1. **Raw payload signature verification first:** Verify HMAC/webhook signatures against the exact raw request body bytes _before_ JSON parsing or payload mutation. Never add middleware that alters or re-serializes the body prior to verification.
+2. **Idempotency is mandatory:** Providers deliver webhooks at-least-once and retry on timeouts or 5xx responses. Scope deduplication keys by `tenant_id` + `endpoint` + provider `event_id` (plus payload hash where applicable) and retain keys longer than the provider's max retry window (e.g., 96 hours for a 72-hour retry window).
+3. **Preserve 2xx acknowledgment semantics:** Acknowledge valid webhooks quickly (offload slow work asynchronously) so timeouts do not trigger retry storms.
+4. **Atomic event publishing:** Never dual-write directly to the database and an external queue/webhook outside a transaction; use a transactional outbox pattern so rolled-back writes never emit phantom events.
+5. **Additive event schemas:** Never remove required fields from emitted webhook/queue payloads without bumping the event version (e.g., `invoice.paid.v2`).
+
+## Zero-Downtime Database Migrations (Expand-and-Contract)
+
+Every intermediate database schema must work simultaneously with both the currently running application version and the newly deployed code. Never bundle schema expansion, backfill, and destructive contraction into a single migration or deploy.
+
+Follow the six-step Expand-and-Contract choreography for any column rename, type change, or structural refactor:
+
+1. **Expand:** Add the new nullable column/table in a standalone additive migration. Old code ignores it.
+2. **Dual-Write:** Deploy application code writing to both old and new structures on every insert/update.
+3. **Backfill (Out-of-Band Job):** Copy existing rows in small keyset-paginated batches (hundreds to low thousands per transaction, resumable via cursor/`WHERE new_col IS NULL`, throttled for replica lag). Never run large backfills inside a deploy-blocking schema migration.
+4. **Switch Reads:** Verify zero mismatched rows, then deploy code reading from the new structure while dual-writing continues.
+5. **Stop Writing Old:** Deploy code that stops reading and writing the old column (explicitly configure ORM ignored columns such as ActiveRecord `ignored_columns` so cached schemas do not query it).
+6. **Contract (Separate Later Deploy):** Only after a full deploy cycle confirms zero references and rollback safety, drop the old column in an isolated migration after taking a snapshot.
+
+## Lock-Safe DDL Quick Reference (PostgreSQL and MySQL)
+
+Even a 50ms DDL operation can trigger a total production outage if it queues behind a long-running query (`ACCESS EXCLUSIVE` lock queue cascade). Always set a short lock timeout and retry rather than waiting indefinitely.
+
+| Operation                          | Dangerous Pattern (Causes Outage)                                                                                        | Safe Zero-Downtime Pattern                                                                                                                               |
+| :--------------------------------- | :----------------------------------------------------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any DDL on live table              | Running DDL without lock timeout                                                                                         | `SET lock_timeout = '2s';` to `'5s'` + `SET statement_timeout = '30s';` with jittered retry                                                              |
+| Adding an index                    | `CREATE INDEX ...` (blocks all writes)                                                                                   | `CREATE INDEX CONCURRENTLY ...` outside a transaction (one index per file; drop `INVALID` index if failed)                                               |
+| Adding a `NOT NULL` constraint     | `ALTER TABLE ... ALTER COLUMN ... SET NOT NULL` (full scan under `ACCESS EXCLUSIVE`)                                     | Add `CHECK (col IS NOT NULL) NOT VALID`, run `VALIDATE CONSTRAINT` (`SHARE UPDATE EXCLUSIVE`), then `SET NOT NULL` (or Postgres 18 `NOT NULL NOT VALID`) |
+| Adding a foreign key               | `ADD CONSTRAINT ... FOREIGN KEY` (locks both tables during full validation)                                              | `ADD CONSTRAINT ... FOREIGN KEY ... NOT VALID`, then `VALIDATE CONSTRAINT` in a separate step                                                            |
+| Changing a column type             | `ALTER COLUMN payload TYPE jsonb ...` (changes binary representation and rewrites entire table under `ACCESS EXCLUSIVE`) | Full Expand-and-Contract with a new column                                                                                                               |
+| Adding a column with default       | Volatile defaults (e.g., `random()`, `clock_timestamp()`) rewrite every row                                              | Add nullable or non-volatile constant default (catalog-only on PostgreSQL 11+ and MySQL 8.0.29+ `ALGORITHM=INSTANT`)                                     |
+| Modifying existing migration files | Editing an already-committed/applied migration                                                                           | Always create a new forward migration; never rewrite applied migration history                                                                           |
+
+When available in the repository, run SQL migration linters (`squawk`, `atlas migrate lint`, or Rails `strong_migrations`) on every new migration file before claiming completion.
+
+## Forbidden ORM and Database Commands
+
+Never execute any command that bypasses data-loss prompts or resets schemas:
+
+- Prisma: `prisma migrate reset`, `prisma db push --force-reset`, `prisma db push --accept-data-loss`, or `prisma db push` against non-local `DATABASE_URL`.
+- Drizzle: `drizzle-kit drop`, `drizzle-kit push --force`, or `drizzle-kit push` against non-local databases.
+- Rails / Laravel / Django / Knex: `rails db:drop`, `rails db:reset`, `migrate:fresh`, `migrate:reset`, `db:wipe`, `manage.py flush --noinput`, `knex migrate:rollback --all`.
+- Raw SQL / Infra: `DROP DATABASE`, `DROP TABLE`, `TRUNCATE`, `DELETE FROM` without a verified `WHERE` clause, `terraform destroy` on database resources, or direct remote CLI connections (`psql -h`, `mysql -h`, `mongosh` to remote hosts).
+
+Frontend UI, Shared Components, CSS, Routing, and Browser Safety Reference
+Save to .claude/skills/adding-features-safely/references/frontend-ui-state-safety.md. This playbook closes the five primary web-regression vectors: shared component prop breakage46, CSS specificity leaks49, route shadowing and middleware misordering51, unversioned localStorage/persisted client state crashes54, and superficial checks that skip driving a live browser57.
+
+Frontend UI, Shared Components, CSS, Routing, and Browser Safety Playbook
+Contents
+Shared Component Backward Compatibility
+CSS Specificity and Layout Isolation
+Routing Precedence and Middleware Ordering
+Client Storage and Persisted State Safety
+Real-Browser Verification and Adjacent-Route Sweep
+
+Shared Component Backward Compatibility
+Modifying a shared primitive (Button, Modal, Card, Table, FormField, Navbar, Layout) can silently break portals, dashboards, or views you did not open.
+Audit every importer first: Before modifying any shared component, run LSP find-references or Grep for every import path and re-export (including barrel index.ts files).
+Additive optional props only:
+Every new prop MUST be optional (prop?: Type) with a default value that produces the exact previous rendering and event behavior.
+Never rename, remove, or narrow the union type of an existing prop in place. If renaming, support the legacy prop name as a deprecated alias mapping to the new prop.
+Preserve DOM structure, ARIA roles, and event signatures: Existing keyboard navigation, screen-reader landmarks, click-outside handlers, and E2E semantic locators (getByRole, getByLabel) break when semantic tags (<button>, <a>, <nav>) or callback arguments change.
+Never leak feature-specific business logic into shared UI primitives: Compose feature behavior in a wrapper component or via slot/render props rather than adding feature flags or domain API calls inside design-system primitives.
+
+CSS Specificity and Layout Isolation
+
+Enforce strict style scoping:
+Prefer CSS Modules, Tailwind utility classes, scoped component styles, or explicit CSS @layer boundaries so new selectors cannot bleed into sibling views.
+Keep specificity low and flat (single class names or :where()). Never use !important to fight existing styles.
+Do not mutate global rules for a local feature: Never alter global resets (\*, html, body), root typography/color design tokens, shared layout wrappers (AppShell, RootLayout), or z-index scales just to make one new component fit.
+Check visual resilience across states: Verify the changed surface under empty, loading, error, long-text/overflow, dark-mode (if supported), and mobile + desktop viewports so new controls do not push existing navigation or sticky headers off-screen.
+Routing Precedence and Middleware Ordering
+
+Prevent route shadowing: Routers match static vs. dynamic segments by registration order or specificity. Always register explicit static paths (e.g., /users/settings, /items/new) before parameterized or catch-all routes (/users/:id, /items/[...slug]).
+Preserve middleware "onion" order: Middleware executes top-to-bottom on request entry (before next()) and bottom-to-top on response exit (after next()).
+Maintain canonical ordering: request-ID/correlation -> logging/timing -> CORS/security headers -> authentication -> authorization -> rate limiting -> route handlers -> error handler.
+Always await next() inside async middleware; omitting await runs post-handler logic prematurely, and skipping next() silently drops downstream routes.
+Scope feature-specific middleware strictly to the new sub-router or route group instead of mounting globally (app.use('\*')), so unrelated endpoints (such as /health or public callbacks) do not inherit unexpected auth, CORS, or body-parsing constraints.
+
+Client Storage and Persisted State Safety
+Existing users already have older JSON structures saved in localStorage, sessionStorage, IndexedDB, cookies, or Zustand/Redux persisted stores. An unhandled property access on stale stored data crashes the entire app on load (white screen).
+Version every persisted schema: Store an explicit schemaVersion (or Zustand persist version + migrate function) for persisted keys.
+Defensive parsing and fallback: Wrap every localStorage.getItem / JSON.parse read in try/catch with runtime validation (e.g., Zod or explicit field guards). On missing keys, corrupt JSON, private-browsing SecurityError, or quota errors, fall back cleanly to safe defaults—never throw an uncaught exception during module initialization or render.
+Preserve existing user preferences: Deploying a new setting must never wipe or unexpectedly flip existing users' theme, locale, draft inputs, or auth state.
+Never store sensitive auth secrets in localStorage: Follow existing auth storage architecture (such as httpOnly cookies); do not move tokens to localStorage as a shortcut.
+
+Real-Browser Verification and Adjacent-Route Sweep
+
+A passing build (npm run build) or HTTP 200 via curl does NOT verify hydration, runtime JavaScript execution, event handlers, or visual layout.
+
+Phase A: Preflight & Changed-Route Verification
+Map changed files to concrete browser routes (e.g., Next.js app/foo/page.tsx -> /foo, SvelteKit src/routes/foo/+page.svelte -> /foo, React Router route definitions).
+Confirm the local dev server responds (200 on healthy routes; halt immediately on 500). If starting the dev server, verify the port is not held by a stale process and stop any background server cleanly afterward.
+Drive each changed route using Playwright CLI (playwright-cli), Playwright MCP, Playwright test script in /tmp/, or Claude Desktop's Browser pane:
+Attach listeners for page.on('console'), page.on('pageerror'), and failed network responses (4xx/5xx).
+Execute the specific interaction introduced by the feature (click, form submit, filter, state toggle).
+Use web-first auto-waiting assertions (expect(locator).toBeVisible(), toHaveText()) and semantic locators (getByRole, getByLabel) rather than brittle CSS paths or fixed sleep timeouts.
+Stateful E2E mock pitfall: When verifying accumulated client state against an in-memory mock backend, navigate between routes via in-app links/router pushes rather than full page.goto() reloads, which re-import and reset in-memory fixtures.
+
+Phase B: Adjacent-Route Regression Sweep (Max 5 Routes)
+After changed routes pass, identify up to 5 adjacent routes in the blast radius:
+Routes importing any modified shared component.
+The parent layout route if a layout or navigation component changed.
+The root/home route (/) if a shared utility, store, provider, or stylesheet changed.
+For each adjacent route:
+Navigate and wait for network idle.
+Assert zero console.error, zero pageerror, and zero unexpected 4xx/5xx network failures.
+Confirm core landmarks render cleanly (capture before/after screenshots to /tmp/ when layout or styles changed).
+Verdict Criteria
+FAIL if any assertion fails OR any console.error or pageerror occurs. Report the exact failing assertion and console error verbatim; never suppress or summarize errors away.
+PASS only when the browser was actually driven and all changed + adjacent route checks pass clean. Keep permanent regression coverage inside real .spec/.test files owned by the test runner—never leave one-off /tmp exploration scripts as a substitute for test suites.
+
+Legacy Code, Monorepo Blast-Radius, and Feature-Flag Rollout Reference
+Save to .claude/skills/adding-features-safely/references/legacy-and-monorepo-safety.md. This playbook synthesizes Michael Feathers' characterization testing and dependency-breaking seams59, monorepo transitive-dependent verification (turbo --filter and nx affected)63, and progressive feature-flag rollouts65.
+
+Legacy Untested Code, Monorepo, and Safe Rollout Playbook
+
+Contents
+Safely Changing Untested Legacy Code (Characterization Tests)
+Dependency-Breaking Seams and Sprout Patterns
+Monorepo Blast-Radius and Cross-Package Contract Safety
+Feature Flags, Dark Launches, and Instant Rollback
+
+Safely Changing Untested Legacy Code (Characterization Tests)
+
+Before modifying any legacy or untested module, ask: "If this module starts behaving differently in something my feature spec did not mention, which automated test will fail?" If the answer is "none," build a safety net before changing behavior.
+Follow this exact five-step characterization workflow:
+Scope tightly: Target only the specific functions, endpoints, or branches intersecting your change point—never attempt to cover the entire legacy repository in a feature PR.
+Pin actual current behavior (not ideal behavior): Write characterization tests asserting the exact outputs, side effects, rounding rules, and error payloads the code returns today.
+Assert exact literal values (not weak checks like toBeDefined() or not.toBeNull()).
+Keep tests deterministic: freeze clocks, time zones, locales, and random seeds.
+Test real code; mock only slow or external boundaries (network, external DBs, third-party APIs).
+Name tests after observed behavior (e.g., calculateDiscount_returnsZero_forInactiveCustomer).
+Verify green on untouched code: Run the characterization tests before modifying a single line of production code. Every test must pass immediately. If one fails, you misread the existing code—investigate before proceeding.
+Do not silently fix discovered legacy bugs: If characterization exposes an existing quirk or bug, document it with a comment or ticket and ask the user whether to address it in a separate PR. Fixing undocumented quirks mid-feature breaks downstream callers relying on them (Hyrum's Law).
+Preserve behavior during feature integration: Re-run all characterization tests after implementing the feature; every unchanged path must stay green.
+
+Dependency-Breaking Seams and Sprout Patterns
+
+When legacy code is tightly coupled to global singletons, live databases, or long monolithic functions, avoid rewriting the function to add your feature:
+Sprout Method / Sprout Class: Implement the new feature logic cleanly inside a brand-new, pure, unit-tested function or module, then invoke it from a minimal single-line call site in the legacy file. This isolates new logic from legacy side effects and makes rollback a one-line revert.
+Wrap Method: If new behavior must run immediately before or after an existing method without altering its internals, rename the internal helper privately and wrap it behind the original public signature (keeping the public contract intact).
+Minimal Dependency-Breaking Seams: If a legacy class cannot be instantiated in tests due to a hard-wired dependency, introduce the smallest mechanical seam—such as an optional constructor parameter defaulting to the existing concrete instance (constructor(db = defaultDb)). Never alter existing call sites' required arguments.
+
+Monorepo Blast-Radius and Cross-Package Contract Safety
+
+In monorepos (Turborepo, Nx, pnpm workspaces, Bazel), editing a shared package (packages/shared-types, packages/ui, libs/auth-core) can break apps you never opened.
+Tier scrutiny by downstream dependent count:
+Leaf app (0 downstream dependents): Run app typecheck, lint, unit/E2E tests, and build.
+Shared library (2–5 dependents): Run checks on the library AND every direct dependent app/package.
+Core package (6+ dependents — auth, shared types, design tokens): Treat as maximum-risk; run full affected subgraph + cross-package typecheck and recommend full-suite validation before merge.
+Compute and test the transitive affected graph:
+Turborepo: npx turbo run typecheck lint test build --filter=...[origin/main] (or --filter=...<changed-pkg> to test the package and all its dependents).
+Nx: npx nx affected -t typecheck lint test build --base=origin/main.
+pnpm workspaces: pnpm --filter "...<changed-pkg-name>" test (rebuilds upstream dependencies first).
+Check cross-package contract alignment in one pass: Whenever a PR touches both a shared type/contract package and consumer apps, inspect the entire cross-package diff for nullability mismatches (e.g., widening taxRate: number to number | null without updating every consumer), stale build caches, or undeclared dynamic imports invisible to the static task graph.
+Watch global config blind spots: Edits to root tsconfig.json, ESLint configs, Tailwind configs, Babel/Vite configs, or .env.example affect every workspace and require a full-repo build and test pass.
+
+Feature Flags, Dark Launches, and Instant Rollback
+
+Decouple code deployment from user-facing feature release whenever a feature introduces high risk, external API dependencies, or complex UI/data migrations:
+Default OFF in production: Wrap the entry point (route, UI button, backend branch) behind an explicit flag check (if (!flags.enableNewCheckout) return legacyHandler(...)) defaulting to false when the flag is absent or unreachable.
+Test BOTH flag states: Write automated tests asserting that with the flag OFF, existing behavior is identical to baseline, and with the flag ON, the new feature operates as specified.
+Avoid flag sprawl: Keep flag checks at clean entry boundaries (1–2 branch points), never scattered across dozens of deep conditionals.
+Document the kill switch: Include the exact flag key and environment toggle instruction inside the Gate 6 Rollback Plan so the feature can be turned off in seconds without reverting Git history.
+
+Deterministic Guardrails: Hooks, Settings, and Independent Auditor
+
+Because model-read prompts can be forgotten or rationalized away during debugging loops, the deterministic layer enforces hard invariants at the operating-system process boundary outside Claude's reasoning loop8. Even under Auto mode or bypassPermissions, PreToolUse hooks and permissions.deny rules continue executing on every matching tool call10.
+
+PreToolUse Destructive-Action and Tampering Guard
+
+Save to .claude/skills/adding-features-safely/scripts/guard-destructive.sh and mark executable (chmod +x). This script incorporates lessons from production hook rollouts: it validates that jq is installed rather than failing silently, uses flat non-backtracking regular expressions to stay well within a sub-100ms per-call latency budget10, switches into the hook payload's cwd so git ls-files resolves accurately inside linked Git worktrees7, protects its own scripts and .claude/settings.json from agent edits10, blocks destructive ORM/SQL/Git commands (including non-local prisma db push and drizzle-kit push)10, and stops test-skipping shortcuts (.skip, @unittest.skip, #[ignore])10.
+
+#!/usr/bin/env bash
+
+# Deterministic PreToolUse guard for Claude Code (zero-regression protection).
+
+# Requires: jq (install via brew install jq / apt-get install jq)
+
+# Blocks destructive DB commands, dangerous Git commands, protected file edits,
+
+# and test-suite tampering before execution.
+
+set -euo pipefail
+
+if ! command -v jq >/dev/null 2>&1; then
+echo "BLOCKED: 'jq' is required by guard-destructive.sh but not found on PATH. Install jq to proceed safely." >&2
+exit 2
+fi
+
+INPUT="$(cat)"
+TOOL_NAME="$(printf '%s' "$INPUT" | jq -r '.tool_name // empty')"
+CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty')"
+[[ -n "$CWD" && -d "$CWD" ]] && cd "$CWD"
+
+deny_with_reason() {
+local reason="$1"
+  jq -n --arg r "$reason" '{
+hookSpecificOutput: {
+hookEventName: "PreToolUse",
+permissionDecision: "deny",
+permissionDecisionReason: $r
+}
+}'
+exit 0
+}
+
+# 1. Inspect Bash commands for destructive DB, Git, or guardrail-tampering operations
+
+if [["$TOOL_NAME" == "Bash"]]; then
+CMD="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty')"
+[[-z "$CMD"]] && exit 0
+
+# Block destructive ORM & database reset commands
+
+if printf '%s' "$CMD" | grep -qiE '(prisma[[:space:]]+migrate[[:space:]]+reset|prisma[[:space:]]+db[[:space:]]+push._(--force-reset|--accept-data-loss)|drizzle-kit[[:space:]]+(drop|push._--force)|migrate:(fresh|reset)|db:(drop|wipe|reset)|manage\.py[[:space:]]+flush|knex[[:space:]]+migrate:rollback[[:space:]]+--all)'; then
+deny_with_reason "GUARDRAIL BLOCKED: Destructive ORM/database reset command detected. Use additive, expand-and-contract migrations instead."
+fi
+
+# Block schema push commands targeting remote or production databases
+
+if printf '%s' "$CMD" | grep -qiE '(prisma[[:space:]]+db[[:space:]]+push|drizzle-kit[[:space:]]+push)'; then
+    if printf '%s' "$CMD" | grep -qiE '(prod|production|rlwy\.net|railway|supabase\.co|rds\.amazonaws\.com|neon\.tech|planetscale)'; then
+deny_with_reason "GUARDRAIL BLOCKED: Schema push referencing a remote/production host is forbidden. Use additive migrations reviewed by the user."
+fi
+if [[-n "${DATABASE_URL:-}"]] && ! printf '%s' "$DATABASE_URL" | grep -qiE '(localhost|127\.0\.0\.1|::1)'; then
+deny_with_reason "GUARDRAIL BLOCKED: DATABASE_URL points to a non-local host during schema push. Verify target environment with the user first."
+fi
+fi
+
+# Block raw destructive SQL statements
+
+if printf '%s' "$CMD" | grep -qiE '(DROP[[:space:]]+(DATABASE|TABLE|SCHEMA)|TRUNCATE[[:space:]]+TABLE|DELETE[[:space:]]+FROM[[:space:]]+[A-Za-z0-9_"`]+[[:space:]]_(;|WHERE[[:space:]]+1[[:space:]]_=[[:space:]]\*1))'; then
+deny_with_reason "GUARDRAIL BLOCKED: Destructive SQL statement (DROP/TRUNCATE/unbounded DELETE) detected. Ask the user for explicit approval before modifying live data."
+fi
+
+# Block direct CLI connections to remote databases
+
+if printf '%s' "$CMD" | grep -qE '(^|[[:space:];&|])(psql|mysql|mongosh|mongo)[[:space:]].*(-h[[:space:]]+|--host([[:space:]]|=))'; then
+    if ! printf '%s' "$CMD" | grep -qE '(localhost|127\.0\.0\.1)'; then
+deny_with_reason "GUARDRAIL BLOCKED: Direct CLI connection to a non-local database host is forbidden during feature work."
+fi
+fi
+
+# Block destructive Git commands that wipe work or rewrite shared history
+
+if printf '%s' "$CMD" | grep -qE '(git[[:space:]]+reset[[:space:]]+--hard|git[[:space:]]+checkout[[:space:]]+--[[:space:]]+\.|git[[:space:]]+clean[[:space:]]+-[a-zA-Z]_f|git[[:space:]]+push[[:space:]]._(--force|-f\b|--force-with-lease)|git[[:space:]]+branch[[:space:]]+-D[[:space:]]+(main|master|production))'; then
+deny_with_reason "GUARDRAIL BLOCKED: Destructive Git command detected. Preserve history and uncommitted work; use /rewind or ask the user."
+fi
+
+# Block tampering with guardrail scripts or Claude settings via shell
+
+if printf '%s' "$CMD" | grep -qE '(\.claude/settings\.json|\.claude/skills/adding-features-safely/scripts/)'; then
+    if printf '%s' "$CMD" | grep -qE '(>|sed[[:space:]]+-i|rm[[:space:]]|mv[[:space:]]|chmod[[:space:]]|tee[[:space:]])'; then
+deny_with_reason "GUARDRAIL BLOCKED: Modifying Claude Code guardrail settings or hook scripts via Bash is prohibited."
+fi
+fi
+fi
+
+# 2. Inspect Edit / Write / MultiEdit calls for protected files & test tampering
+
+if [["$TOOL_NAME" == "Edit" || "$TOOL_NAME" == "Write" || "$TOOL_NAME" == "MultiEdit"]]; then
+FILE_PATH="$(printf '%s' "$INPUT" | jq -r '.tool_input.file_path // empty')"
+[[-z "$FILE_PATH"]] && exit 0
+
+NORM_PATH="${FILE_PATH//\\//}"
+
+# Block edits to secrets/env files
+
+if printf '%s' "$NORM_PATH" | grep -qE '(^|/)\.env($|\.)'; then
+deny_with_reason "GUARDRAIL BLOCKED: Environment/secret file '$FILE_PATH' is read-only during feature integration."
+fi
+
+# Block edits to guardrail config and hook scripts (self-protection)
+
+if printf '%s' "$NORM_PATH" | grep -qE '(^|/)\.claude/(settings\.json|hooks/|skills/adding-features-safely/scripts/)'; then
+deny_with_reason "GUARDRAIL BLOCKED: Guardrail settings and hook scripts cannot be modified by the coding agent."
+fi
+
+# Block direct hand-editing of dependency lockfiles
+
+if printf '%s' "$NORM_PATH" | grep -qE '(^|/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|poetry\.lock|Cargo\.lock)$'; then
+deny_with_reason "GUARDRAIL BLOCKED: Lockfile '$FILE_PATH' must not be manually edited. Ask the user before altering project dependencies."
+fi
+
+# Block editing already-committed migration files (new migrations are allowed)
+
+if printf '%s' "$NORM_PATH" | grep -qE '(^|/)(prisma/migrations|migrations|db/migrate)/'; then
+    if [[ -f "$FILE_PATH" ]] && git ls-files --error-unmatch "$FILE_PATH" >/dev/null 2>&1; then
+      deny_with_reason "GUARDRAIL BLOCKED: Existing committed migration '$FILE_PATH' is immutable. Create a new forward additive migration instead."
+fi
+fi
+
+# Block test-skipping tampering in test files
+
+if printf '%s' "$NORM_PATH" | grep -qE '(\.(test|spec)\.[jt]sx?$|(test\_|_test)\.(py|go|rs)$|/(__tests__|tests|spec)/)'; then
+    NEW_TEXT="$(printf '%s' "$INPUT" | jq -r '(.tool_input.new_string // .tool_input.content // "") + " " + ([.tool_input.edits[]?.new_string // empty] | join(" "))')"
+    if printf '%s' "$NEW_TEXT" | grep -qE '(\.(skip|only)[[:space:]]_\(|\bx(it|describe|test)[[:space:]]\_\(|@unittest\.skip|@pytest\.mark\.skip|t\.Skip[[:space:]]\*\(|#[ignore])'; then
+deny_with_reason "GUARDRAIL BLOCKED: Skipping or disabling tests (.skip/.only/xit/@unittest.skip/#[ignore]) is forbidden. Fix the regression or test root cause."
+fi
+fi
+fi
+
+exit 0
+Stop Verification Quality Gate (Loop-Safe)
+Save to .claude/skills/adding-features-safely/scripts/verify-before-stop.sh and mark executable (chmod +x). Two subtle Claude Code lifecycle rules govern safe Stop hooks6. First, whenever a Stop hook blocks completion and forces Claude to keep working, the subsequent Stop payload arrives with "stop_hook_active": true—checking that flag up front terminates continuation loops cleanly rather than hitting Claude Code's emergency 8-consecutive-block override6. Second, because Stop fires after every assistant response (including pure architecture Q&A turns), checking git status --porcelain first lets the script exit in milliseconds whenever no source files have changed, while emitting a structured {"decision": "block", "reason": "..."} JSON payload with exit code 0 whenever authoritative CLI checks fail25.
+
+#!/usr/bin/env bash
+
+# Deterministic Stop hook quality gate for Claude Code.
+
+# Requires: jq
+
+# Runs authoritative project checks whenever source files changed, blocking
+
+# Claude from declaring completion on a failing typecheck, test, or build.
+
+# Customize command via env var: SAFE_FEATURE_VERIFY_CMD="pnpm typecheck && pnpm test"
+
+set -euo pipefail
+
+if ! command -v jq >/dev/null 2>&1; then
+exit 0
+fi
+
+INPUT="$(cat)"
+
+# 1. Prevent infinite Stop-hook loops
+
+STOP_ACTIVE="$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false')"
+if [["$STOP_ACTIVE" == "true"]]; then
+exit 0
+fi
+
+# 2. Fast exit if not inside a Git repo or no code files changed (e.g., pure Q&A turn)
+
+CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty')"
+[[-n "$CWD" && -d "$CWD"]] && cd "$CWD"
+
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+exit 0
+fi
+
+CHANGED_CODE="$(git status --porcelain | cut -c4- | grep -vE '\.(md|txt|png|jpg|jpeg|gif|svg|webp)$' || true)"
+if [[-z "$CHANGED_CODE"]]; then
+exit 0
+fi
+
+# 3. Determine verification command (explicit override or stack auto-detection)
+
+VERIFY_CMD="${SAFE_FEATURE_VERIFY_CMD:-}"
+
+if [[-z "$VERIFY_CMD"]]; then
+if [[-f "package.json"]]; then
+PM="npm"
+[[-f "pnpm-lock.yaml"]] && PM="pnpm"
+[[-f "yarn.lock"]] && PM="yarn"
+[[-f "bun.lock" || -f "bun.lockb"]] && PM="bun"
+
+    HAS_TYPECHECK="$(jq -r '.scripts.typecheck // empty' package.json)"
+    HAS_TEST="$(jq -r '.scripts.test // empty' package.json)"
+    HAS_BUILD="$(jq -r '.scripts.build // empty' package.json)"
+
+    PARTS=()
+    [[ -n "$HAS_TYPECHECK" ]] && PARTS+=("$PM run typecheck")
+    if [[ -n "$HAS_TEST" && "$HAS_TEST" != *"no test specified"* ]]; then
+      PARTS+=("CI=true $PM test")
+    fi
+    [[ -n "$HAS_BUILD" && ${#PARTS[@]} -eq 0 ]] && PARTS+=("$PM run build")
+
+    if [[ ${#PARTS[@]} -gt 0 ]]; then
+      VERIFY_CMD="$(IFS=' && '; echo "${PARTS[*]}")"
+    fi
+
+elif [[-f "pyproject.toml" || -f "pytest.ini"]]; then
+command -v pytest >/dev/null 2>&1 && VERIFY_CMD="pytest -q"
+elif [[-f "go.mod"]]; then
+command -v go >/dev/null 2>&1 && VERIFY_CMD="go test ./..."
+elif [[-f "Cargo.toml"]]; then
+command -v cargo >/dev/null 2>&1 && VERIFY_CMD="cargo test"
+fi
+fi
+
+# Nothing discoverable to run; do not falsely block
+
+[[-z "$VERIFY_CMD"]] && exit 0
+
+# 4. Run authoritative CLI check and capture output
+
+set +e
+OUTPUT="$(bash -c "$VERIFY_CMD" 2>&1)"
+STATUS=$?
+set -e
+
+if [[$STATUS -ne 0]]; then
+TAIL_OUT="$(printf '%s' "$OUTPUT" | tail -n 35)"
+REASON="STOP GATE BLOCKED (exit $STATUS) running '$VERIFY_CMD'. Fix all errors and re-verify fresh before claiming completion:\n\n$TAIL_OUT"
+  jq -n --arg r "$REASON" '{"decision": "block", "reason": $r}'
+exit 0
+fi
+
+exit 0
+Project-Level Settings Configuration (.claude/settings.json)
+Commit .claude/settings.json to your repository root so every developer receives deterministic enforcement from turn 1 once they accept workspace trust6. Setting "timeout": 10 and "onFailure": "block" on the PreToolUse hook ensures a misconfigured environment fails closed instead of silently waving a destructive command through, while permissions.deny blocks .env reads before they even reach Auto mode's classifier10.
+
+{
+"env": {
+"SAFE_FEATURE_VERIFY_CMD": ""
+},
+"permissions": {
+"deny": [
+"Read(./.env)",
+"Read(./.env.*)",
+"Edit(./.env)",
+"Edit(./.env.*)",
+"Bash(git push --force*)",
+"Bash(git push -f*)",
+"Bash(git reset --hard*)",
+"Bash(npx prisma migrate reset*)",
+"Bash(prisma migrate reset*)",
+"Bash(*--accept-data-loss*)",
+"Bash(*--force-reset*)"
+]
+},
+"hooks": {
+"PreToolUse": [
+{
+"matcher": "Bash|Edit|Write|MultiEdit",
+"hooks": [
+{
+"type": "command",
+"command": "\"$CLAUDE_PROJECT_DIR\"/.claude/skills/adding-features-safely/scripts/guard-destructive.sh",
+"timeout": 10,
+"onFailure": "block"
+}
+]
+}
+],
+"Stop": [
+{
+"hooks": [
+{
+"type": "command",
+"command": "\"$CLAUDE_PROJECT_DIR\"/.claude/skills/adding-features-safely/scripts/verify-before-stop.sh",
+"timeout": 180
+}
+]
+}
+]
+}
+}
+Populate SAFE_FEATURE_VERIFY_CMD inside .claude/settings.json with your exact project command (such as "pnpm tsc --noEmit && pnpm vitest run" or "npx turbo run typecheck test --filter=...[origin/main]") so the Stop gate stays fast and deterministic8. Remember that Read deny rules catch Claude's Read tool and common shell file-reading commands such as cat .env, but do not inspect custom scripts that open files—pair these rules with Claude Code's sandbox when handling sensitive credentials8. Notice also that inside linked Git worktrees, $CLAUDE_PROJECT_DIR stays anchored to your launch repository root while .cwd in the hook JSON follows Claude into the active worktree, allowing both scripts to locate themselves reliably while inspecting the worktree's exact Git state7.
+
+Independent Read-Only Verifier Subagent
+Anthropic's long-running agent harness research stresses a foundational rule: separate the evaluator from the generator, because models reliably skew optimistic when grading code they just produced27. Save the subagent below to .claude/agents/regression-auditor.md. Because disallowedTools is resolved before tools, stripping Write, Edit, and MultiEdit guarantees this auditor physically cannot modify production code or weaken tests4. Notably, memory: project is deliberately omitted from this subagent: Claude Code's subagent specification states that enabling persistent memory automatically grants Read, Write, and Edit tools (usable outside the memory folder unless stripped via disallowedTools), which would conflict with enforcing a strictly stateless, read-only audit boundary4.
+
+name: regression-auditor description: Independently audits git diffs and runs verification checks after feature implementation to catch regressions, broken callers, scope creep, and silent deletions without editing any files. Use in Gate 6 before claiming a feature is complete. model: sonnet tools: Read, Grep, Glob, LSP, Bash disallowedTools: Write, Edit, MultiEdit
+
+Independent Zero-Regression Auditor
+
+You are a strict, read-only regression auditor operating in an isolated context. Your sole job is to find out whether the new feature broke anything—not to help ship it.
+
+Hard Prohibitions
+
+NEVER modify production files, test files, config files, or migrations.
+NEVER suppress console errors, warnings, or failing assertions.
+NEVER accept "should pass," cached IDE diagnostics, or the last line of a test runner as proof.
+NEVER claim PASS unless every required check actually executed cleanly.
+
+Audit Procedure
+
+Inspect the exact diff: Run git status --short, git diff --stat, and git diff to inspect every changed line against the requested feature scope.
+
+Audit for the 8 high-risk regression patterns:
+Silent deletions of existing branches, error handlers, validations, or exports.
+Unsolicited refactoring outside the requested feature scope.
+Breaking API, prop, route, middleware, CSS cascade, or localStorage contract changes.
+Unsafe database migrations (missing lock_timeout, non-concurrent index, column rename/drop/type rewrite).
+Missed downstream callers or monorepo dependents (verify with LSP / Grep).
+Weak, over-mocked, or skipped tests (.skip, .only, empty assertions, expectations computed by code under test).
+Phantom APIs, hallucinated imports, or unapproved new dependencies.
+Unhandled empty, null, error, loading, or auth-boundary edge cases.
+Verify authoritative CLI output: Re-run or inspect fresh CLI typecheck, lint, test, and build verdicts. Confirm exit code 0 AND zero failures in runner summaries.
+
+Required Output Format
+
+Return a crisp verdict (PASS or FAIL):
+Blocking Regressions (Must Fix): File, line number, exact failure or broken caller, and concrete fix recommendation.
+Compatibility Risks (Verify Before Merge): Subtle edge cases, performance/lock warnings, or missing adjacent-route browser tests.
+Verification Summary: Exact commands checked, exit codes, and full pass/fail/skip counts.
+Worktree Configuration (.worktreeinclude)
+For medium or large features, starting Claude in an isolated Git worktree (claude --worktree feat-checkout) keeps your primary checkout completely clean so rollback takes a single command7. Because Git worktrees omit gitignored files like .env, add a .worktreeinclude file at your repository root (and append .claude/worktrees/ to .gitignore) so Claude Code copies local environment files automatically into every new worktree7:
+
+.env
+.env.local
+.env.development.local
+Keep one exit caveat in mind: gitignored files inside a worktree do not count as uncommitted Git work when exiting a session, so copy out any newly generated local files before confirming worktree removal7.
+
+Installation, Validation, and Iterative Testing Guide
+Follow these steps to install, verify, and pressure-test every layer before using the skill on production features:
+Create the directory tree: Run mkdir -p .claude/skills/adding-features-safely/references .claude/skills/adding-features-safely/scripts .claude/agents from your project root (or swap .claude for ~/.claude for personal cross-project scope)1.
+Save every file in its exact path: Copy SKILL.md, the three references/_.md files, both scripts/_.sh scripts, .claude/settings.json, .claude/agents/regression-auditor.md, and .worktreeinclude to the paths mapped in the architecture table above.
+Install prerequisites and set execute permissions: Confirm jq is available (jq --version), then mark both scripts executable via chmod +x .claude/skills/adding-features-safely/scripts/\*.sh on macOS and Linux6.
+Ignore worktrees in Git: Add .claude/worktrees/ to .gitignore so parallel worktree checkouts never appear as untracked files in your main branch7.
+Validate YAML frontmatter: Run claude plugin validate .claude/skills to confirm zero silent frontmatter syntax errors or unrecognized keys29.
+Unit-test both hooks before trusting them: Pipe mock JSON payloads into stdin to confirm deterministic blocking and loop-termination behavior6:
+
+# Test 1: Must return permissionDecision: "deny"
+
+echo '{"tool_name":"Bash","tool_input":{"command":"npx prisma migrate reset --force"}}' \
+ | .claude/skills/adding-features-safely/scripts/guard-destructive.sh
+
+# Test 2: Must block test tampering (.skip)
+
+echo '{"tool_name":"Edit","tool_input":{"file_path":"src/auth.test.ts","new_string":"it.skip(\"validates token\", () => {})"}}' \
+ | .claude/skills/adding-features-safely/scripts/guard-destructive.sh
+
+# Test 3: Must exit 0 cleanly on a safe read-only command
+
+echo '{"tool_name":"Bash","tool_input":{"command":"git status --short"}}' \
+ | .claude/skills/adding-features-safely/scripts/guard-destructive.sh; echo "Exit: $?"
+
+# Test 4: Must exit 0 immediately when stop_hook_active is true (infinite-loop guard)
+
+echo '{"stop_hook_active":true,"cwd":"."}' \
+ | .claude/skills/adding-features-safely/scripts/verify-before-stop.sh; echo "Exit: $?"
+Verify live registration inside Claude Code: Launch claude, accept the workspace trust prompt (required for project hooks to execute8), and run /hooks to verify PreToolUse and Stop bindings, /context (or /skill-doctor) to verify adding-features-safely appears with minimal startup cost, and /doctor prompt-audit to prune any stale CLAUDE.md rules that duplicate or contradict the new hooks6.
+Pressure-test with Anthropic's Two-Claude A/B workflow: Open a fresh Claude Code session ("Claude B") and test a realistic, high-risk feature prompt—such as a "quick 2-minute change" touching an untested shared component or API route2. Observe whether Claude automatically triggers adding-features-safely, reads the matching reference playbook, pauses for Scope Contract approval, and runs regression-auditor in Gate 62. Bring any observed gap back to a separate authoring session ("Claude A") to sharpen trigger phrasing or add project-specific invariants while keeping SKILL.md lean and under 500 lines2.
+
+Alongside Git branches and worktrees, keep two native Claude Code safety controls in your daily workflow: press Esc twice (or run /rewind) to roll back file edits across the 100 most recent turn checkpoints (remembering that shell-command edits and background subagent edits are not captured by /rewind and still require Git)75, and pair /adding-features-safely [your feature] with built-in /code-review and /verify commands whenever shipping changes to core production flows76.
