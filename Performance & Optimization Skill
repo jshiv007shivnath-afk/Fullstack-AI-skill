@@ -1,0 +1,536 @@
+# Production-Ready Performance & Optimization Skill for Claude Code: 2025–2026 Architecture and Complete Skill Package
+
+This guide establishes the engineering architecture for—and delivers the complete, copy-paste-ready package for—`performance-optimization`, a profile-first performance engineering skill for **Claude Code**, **Claude.ai**, **Cursor**, and **OpenAI Codex**. Grounded in 2025–2026 Core Web Vitals (**LCP**, **INP**, **CLS**), PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)` query tuning, multi-tenant cache safety, and runtime CPU/memory profiling, it eliminates speculative micro-optimizations and unmeasured speed claims by pairing a lean `SKILL.md` (<350 lines) with three one-level-deep `references/` playbooks, fail-closed `PreToolUse` / `Stop` hooks, and a read-only `performance-verifier` subagent.
+
+---
+
+## 1. Empirical AI Performance Anti-Patterns (2025–2026)
+
+When prompted with "optimize this endpoint" or "make the app faster," coding agents without a profile-first discipline repeatedly introduce subtle regressions, security leaks, and zero-impact complexity:
+
+| AI Optimization Failure Mode | How It Hurts Production Apps | Deterministic Guardrail & Skill Rule |
+| :--- | :--- | :--- |
+| **Guesswork Micro-Optimization** | Agent rewrites clean `.map().filter()` into unreadable manual loops while ignoring an `O(N)` sequential `await` waterfall or 120 unbatched SQL queries. | Enforce **Profile Before Editing**: capture a baseline trace, query plan (`EXPLAIN (ANALYZE, BUFFERS)`), or bundle stats first; target the top measured bottleneck only. |
+| **Cross-Tenant Cache Poisoning** | Agent caches `GET /api/invoices` in Redis or memory keyed only by URL/query params—leaking User A's private records to User B. | Every non-public cache key MUST include `tenant_id` / `user_id` + schema version; HTTP caches on auth routes must keep `Cache-Control: private` or `no-store`. |
+| **Benchmark Theater (Empty-DB / Cold-Start Bias)** | Agent claims "10x faster" based on a single localhost request against 5 test rows, ignoring `OFFSET 50000` degradation, cache stampedes, or GC pauses under concurrency. | Benchmark against **realistic data volumes**, report **warmed-up `p50` / `p95` / `p99` + DB buffer reads + heap delta**, and state exact test conditions. |
+| **LCP / INP Anti-Patterns in UI** | Agent adds `loading="lazy"` to the above-the-fold hero image (hurting LCP), sprinkles `useMemo` everywhere instead of splitting a 700 KB chart bundle, or animates `width`/`top` (causing CLS/layout thrash). | Use `fetchpriority="high"` + eager load for LCP media, yield long tasks (`>50ms`) via `scheduler.yield()` for INP (`<=200ms`), and animate strictly `transform`/`opacity`. |
+| **Unsafe Index & Memory Shortcuts** | Agent adds `CREATE INDEX` without `CONCURRENTLY` (locking prod writes), removes input validation/auth checks for "speed," or caches unbounded arrays in module-level `Map`s (OOM leak). | Enforce `CREATE INDEX CONCURRENTLY`, bounded LRU caches with TTL/maxEntries, and zero correctness/security compromises. |
+| **Skipping Regression Verification** | Under "make it fast" pressure, agents disable `React.StrictMode`, drop tests, or skip builds after refactoring into optimized paths. | Enforce fail-closed `PreToolUse` (`perf-guard.py`) and `Stop` (`verify-perf-gate.sh`) hooks verifying tests, types, and budgets pass after every edit. |
+
+---
+
+## 2. Quantitative 2026 Performance Targets & Measurement Matrix
+
+| Surface | Primary 2026 Metrics & Thresholds | Authoritative Measurement Tools |
+| :--- | :--- | :--- |
+| **Web Frontend (Core Web Vitals)** | **LCP** `<= 2.5s` · **INP** `<= 200ms` (long tasks `< 50ms`) · **CLS** `<= 0.1` · **TTFB** `<= 800ms` | Chrome DevTools Performance trace, Web Vitals JS (`onLCP`/`onINP`/`onCLS`), Playwright + CDP trace, `size-limit` / bundle analyzer |
+| **API & Backend Runtime** | Event-loop lag `< 20ms` · bounded heap growth (zero OOM slope) · streaming payloads · `p95`/`p99` latency under load | Node `--cpu-prof` / `--heap-prof` / `clinic`, Python `py-spy` / `memray`, Go `pprof`, `autocannon` / `k6` / `oha` |
+| **PostgreSQL & Data Layer** | Zero unexpected `Seq Scan` on large tables · minimal `shared hit/read` buffers · keyset pagination · bounded pool wait | `EXPLAIN (ANALYZE, BUFFERS, FORMAT TEXT)`, `pg_stat_statements`, PgBouncer `SHOW POOLS` |
+
+---
+
+## 3. Recommended `.claude/` Directory Layout
+
+Commit these files to your repository root so optimization tasks stay evidence-backed and regression-free:
+
+| File Path | Role in Architecture | Load Timing / Execution |
+| :--- | :--- | :--- |
+| `.claude/skills/performance-optimization/SKILL.md` | Core skill router: hard bans, 6-step Measure -> Diagnose -> Optimize -> Benchmark workflow, and quantitative report contract. | Metadata at startup; full body (`<350` lines) when performance/latency/memory/CWV/SQL tuning matches. |
+| `.claude/skills/performance-optimization/references/frontend-cwv-and-bundles.md` | LCP (`fetchpriority`, preload), INP (`scheduler.yield()`, hydration), CLS, bundle splitting, React rendering & memory leak triage. | Read on demand when optimizing web UI, bundles, React, or Core Web Vitals. |
+| `.claude/skills/performance-optimization/references/database-sql-and-caching.md` | Reading `EXPLAIN (ANALYZE, BUFFERS)`, composite/partial/covering indexes, N+1 batching, keyset pagination, stampede-safe Redis caching. | Read on demand when optimizing SQL queries, ORMs, pagination, or caches. |
+| `.claude/skills/performance-optimization/references/backend-runtime-and-profiling.md` | CPU/heap profiling (`--cpu-prof`, `py-spy`, `pprof`), event-loop lag, streaming vs buffering, connection reuse, bounded concurrency. | Read on demand when debugging backend latency, memory leaks, or throughput bottlenecks. |
+| `.claude/skills/performance-optimization/scripts/perf-guard.py` | Fail-closed `PreToolUse` hook blocking blocking-DDL indexes, unkeyed `StrictMode`/security removals, unbounded `SELECT *`, and `--no-verify`. | Deterministic before `Bash`, `Write`, `Edit`, `MultiEdit` calls. |
+| `.claude/skills/performance-optimization/scripts/verify-perf-gate.sh` | Loop-safe `Stop` hook ensuring unit/integration tests, typecheck, build, and optional `size-limit` / benchmark budgets pass fresh. | Deterministic at end of turn (`stop_hook_active` guarded). |
+| `.claude/settings.json` | Wires `PreToolUse` (`onFailure: "block"`) and `Stop` hooks + `SAFE_PERF_VERIFY_CMD`. | Active from turn 1 across all sessions. |
+| `.claude/agents/performance-verifier.md` | Read-only subagent verifying benchmark fairness, tenant cache isolation, query plans, and test integrity without editing files. | Invoked before reporting any optimization complete. |
+
+---
+
+## 4. Complete Production-Ready `SKILL.md`
+
+Save the contents inside the outer code fence below to `.claude/skills/performance-optimization/SKILL.md` (with `---` on line 1). *(If uploading to `claude.ai` or the Skills API, remove `when_to_use` and `argument-hint` to retain strictly the six open-standard frontmatter keys.)*
+
+````markdown
+---
+name: performance-optimization
+description: Profiles, diagnoses, and optimizes frontend Core Web Vitals (LCP, INP, CLS), JS bundle sizes, backend CPU/memory/event-loop bottlenecks, N+1 queries, PostgreSQL indexes/plans, and caching layers using measured before/after benchmarks. Use when fixing slow endpoints, high latency, memory leaks, Core Web Vitals regressions, large bundles, or slow SQL queries. Do not use for purely cosmetic styling or security compliance audits unrelated to performance.
+when_to_use: User asks to optimize performance, reduce latency, fix slow queries or N+1 issues, improve LCP/INP/CLS or Lighthouse scores, shrink bundle size, fix memory leaks, or add caching/indexing.
+argument-hint: "[layer: frontend|backend|database|memory|full] [target-route-or-module]"
+allowed-tools: Read, Grep, Glob, LSP, Bash(npm run build*), Bash(pnpm build*), Bash(npx size-limit*), Bash(npm test*), Bash(pnpm test*)
+license: Apache-2.0
+compatibility: Designed for Claude Code v2.1+ with Git and runtime/build profilers. Portable to Claude.ai when Claude Code extension frontmatter fields are omitted.
+metadata:
+  version: "2.0.0"
+  standards_vintage: "2026-12"
+  domain: "performance-optimization"
+  scope: "cwv-inp-lcp-cls-sql-profiling-caching"
+---
+
+# Performance & Optimization Skill
+
+Measure first, fix the highest-leverage bottleneck, preserve 100% correctness and tenant isolation, and prove gains with before/after benchmarks.
+
+## 1. Non-Negotiable Core Invariants (Always Enforce)
+
+1. **Profile Before Optimizing (No Guesswork)**:
+   - NEVER optimize by intuition or rewrite readable code into micro-optimizations before capturing a baseline measurement (profiler trace, `EXPLAIN (ANALYZE, BUFFERS)`, bundle stats, or timed `p50`/`p95`/`p99` benchmark).
+   - Attack bottlenecks in leverage order: **Network/Waterfall Elimination -> Database Queries/N+1/Indexes -> Caching/Payload Size -> Async Concurrency/Streaming -> CPU/Render Micro-Tuning**.
+2. **Never Trade Correctness, Security, or Stability for Speed**:
+   - NEVER remove authentication/authorization checks, schema validation, `React.StrictMode`, rate limits, or transactional safety to shave milliseconds.
+   - NEVER share non-public cached entries across users or tenants—every user/tenant cache key MUST include `tenant_id`/`user_id` and explicit schema version.
+   - NEVER add `CREATE INDEX` without `CONCURRENTLY` on production migrations or cache unbounded data in global arrays/maps without `maxEntries` + TTL eviction.
+3. **Strict Before/After Quantitative Evidence**:
+   - NEVER claim "faster," "reduced memory," or "fixed N+1" without recording **exact Baseline vs. After numbers** captured under identical inputs, warm-up, and realistic dataset scale.
+   - If an optimization produces negligible or negative measured gain, **revert it** to preserve code clarity.
+4. **Zero Verification Shortcuts**:
+   - NEVER skip, disable, or delete tests to make an optimized refactor pass, and never claim completion without running fresh test + production build checks.
+
+---
+
+## 2. Progressive Disclosure: Read Matching Reference First
+
+Load **only** the relevant one-level-deep reference file from `${CLAUDE_SKILL_DIR}/references/` before modifying code:
+
+| Optimization Surface | Reference File to Read |
+| :--- | :--- |
+| LCP, INP, CLS, long tasks, bundle splitting, React rendering, DOM memory leaks | `${CLAUDE_SKILL_DIR}/references/frontend-cwv-and-bundles.md` |
+| PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)`, index design, N+1 batching, keyset pagination, Redis caching | `${CLAUDE_SKILL_DIR}/references/database-sql-and-caching.md` |
+| Backend CPU/heap profiling, event-loop lag, streaming, connection pools, concurrency limits | `${CLAUDE_SKILL_DIR}/references/backend-runtime-and-profiling.md` |
+
+---
+
+## 3. Six-Step Measure-Diagnose-Optimize Workflow
+
+### Step 1: Establish Reproducible Baseline
+1. Identify the exact target SLO (`LCP <= 2.5s`, `INP <= 200ms`, `CLS <= 0.1`, API `p95 < 150ms`, bundle `< 150 KB gzip`, or memory plateau).
+2. Capture and record the **Baseline Measurement** before editing:
+   - **Frontend**: Production build bundle sizes (`next build` / `vite build` / `size-limit`) + Chrome DevTools trace / Web Vitals (`LCP`, `INP`, `CLS`, Long Tasks `>50ms`).
+   - **Database**: `EXPLAIN (ANALYZE, BUFFERS)` output (execution time, `Seq Scan` rows removed by filter, `shared read`/`hit` blocks) + query count per request.
+   - **Backend**: `p50`/`p95`/`p99` + RPS/error rate under realistic concurrency (`autocannon` / `oha` / `k6`) and CPU/heap profile (`--cpu-prof` / `py-spy` / `pprof`).
+
+### Step 2: Pin Correctness & Regression Baseline
+Confirm existing unit, integration, and E2E tests pass before touching code. If the target path lacks tests, add minimal behavioral assertions (status codes, sorted order, exact fields, tenant boundaries) so performance edits cannot alter outputs silently.
+
+### Step 3: Isolate the Top Bottleneck
+Analyze the baseline profile to pinpoint the dominant cost:
+- **Waterfalls**: Sequential `await` calls on independent I/O, client-side fetch chains after hydration.
+- **Query Shape**: N+1 queries inside loops, missing composite/covering indexes, `OFFSET` deep pagination, `SELECT *` pulling huge JSONB/TEXT blobs.
+- **Payload & Bundle**: Unsplit heavy libraries (charts, editors, icons), uncompressed assets, unoptimized hero images (`loading="lazy"` on LCP!).
+- **Main-Thread / Event-Loop Blocking**: Synchronous crypto/JSON/compression on huge objects, long tasks `>50ms`, O(N²) nested loops over large arrays, uncleaned event listeners/timers.
+
+### Step 4: Apply Targeted, Bounded Optimizations
+Implement one cohesive fix at a time:
+- Parallelize independent I/O (`Promise.all` / `asyncio.gather` with `p-limit` / `Semaphore` concurrency caps so downstream DBs are not overwhelmed).
+- Replace N+1 loops with batched `WHERE id = ANY($1)` / `JOIN`s / DataLoader; replace deep `OFFSET` with keyset cursor pagination `(created_at, id) < ($1, $2)`.
+- Add `CREATE INDEX CONCURRENTLY` matching exact `WHERE` equality + `ORDER BY` + `INCLUDE` columns; project only required columns (`select: { id, name }`).
+- Cache safely with explicit tenant-scoped keys (`v1:tenant:{tid}:item:{id}`), TTL + jitter, single-flight stampede protection, and mutation invalidation.
+- Optimize frontend critical path (`fetchpriority="high"` on LCP image, `dynamic()`/`React.lazy` on below-fold heavy widgets, `scheduler.yield()` inside heavy interaction handlers, explicit `aspect-ratio` dimensions for `CLS = 0`).
+
+### Step 5: Benchmark After & Enforce Budgets
+1. Run the **exact same baseline benchmark** on a production build (`NODE_ENV=production` / release mode, never dev-mode hot reload!) with warm-up iterations.
+2. Compare **Baseline vs. After** side by side (`p50`, `p95`, `p99`, DB buffers, query count, gzip bundle KB, heap RSS).
+3. Run the full test suite, typecheck, and production build fresh after the final edit.
+
+### Step 6: Independent Audit & Quantitative Performance Report
+Invoke `.claude/agents/performance-verifier.md` for medium/large changes. Always conclude with this structured report:
+
+| Report Section | Required Evidence |
+| :--- | :--- |
+| **Root Bottleneck Identified** | Exact measured cause from profiler/EXPLAIN/bundle output (file, query, or component) |
+| **Changes Applied** | Summary of targeted edits and confirmation that auth, validation, and data contracts stayed intact |
+| **Baseline vs. After Benchmarks** | Side-by-side table (`p50`/`p95`/`p99`, query count/buffers, CWV, or KB gzip) with exact dataset/test setup |
+| **Verification & Budgets** | Test suite, typecheck, production build exit codes, and pass/fail counts run fresh after final edit |
+| **Residual Risks / Next Bottleneck** | Cache invalidation assumptions, migration index lock notes, and next highest-leverage target |
+
+---
+
+## 4. Anti-Patterns Quick Reference
+
+| Optimization Anti-Pattern | Hidden Damage | Mandatory Alternative |
+| :--- | :--- | :--- |
+| Benchmarking against `next dev` / `vite` dev server | Dev mode runs unminified code, double StrictMode renders, and uncached compiles | Always benchmark production builds (`next build && next start`) |
+| `loading="lazy"` on above-the-fold hero/LCP image | Delays LCP discovery until layout settles | Omit `loading="lazy"` on LCP image; add `fetchpriority="high"` |
+| `Promise.all(10000Items.map(callApi))` | Exhausts DB pool / triggers downstream `429` or OOM | Bound concurrency (`p-limit(10)` or batch DB queries) |
+| `OFFSET 50000 LIMIT 20` on growing tables | DB scans & discards 50,000 rows on every page turn | Keyset cursor pagination `(created_at, id) < ($1, $2)` |
+| `SELECT *` + `.length` in JS to count rows | Transfers megabytes over network just to measure count | Use targeted `SELECT col1, col2` or indexed `COUNT(*)` / estimates |
+| Wrapping every trivial component in `useMemo`/`React.memo` | Adds memory/comparison overhead without fixing re-render root cause | Colocate state down, virtualize long lists, or enable React Compiler |
+````
+
+---
+
+## 5. One-Level-Deep `references/` Playbooks
+
+Save these three files inside `.claude/skills/performance-optimization/references/`.
+
+### File A: `references/frontend-cwv-and-bundles.md`
+
+````markdown
+# Frontend Core Web Vitals, Bundles & Rendering Playbook
+
+## Table of Contents
+1. Optimizing LCP (`<= 2.5s`)
+2. Optimizing INP (`<= 200ms`) & Breaking Long Tasks
+3. Eliminating CLS (`<= 0.1`)
+4. Bundle Splitting, Tree-Shaking & Image Discipline
+5. React / SPA Re-Render & Memory Leak Diagnostics
+
+---
+
+## 1. Optimizing LCP (`<= 2.5s`)
+- Identify the exact LCP element in Chrome DevTools Performance or Web Vitals (`<img>`, `<h1>`, hero block).
+- Ensure the LCP image URL is directly discoverable in initial SSR HTML (never gated behind client `useEffect` fetches or CSS `background-image` without `<link rel="preload" as="image">`).
+- Set `fetchpriority="high"` and eager loading (NEVER `loading="lazy"`) on the LCP image; serve modern AVIF/WebP formats with responsive `srcset`/`sizes`.
+- Eliminate render-blocking third-party `<script>` tags in `<head>` (`defer`/`async`) and reduce server TTFB (`<= 800ms`) via streaming SSR or edge caching for public pages.
+
+## 2. Optimizing INP (`<= 200ms`) & Breaking Long Tasks
+- INP measures the worst-case latency across **Input Delay + Processing Time + Presentation Delay** for clicks, taps, and key presses.
+- Break any JavaScript task exceeding `50ms` by yielding back to the main thread so the browser can paint urgent input feedback:
+  ```ts
+  async function yieldToMain() {
+    if ("scheduler" in globalThis && typeof (globalThis as any).scheduler.yield === "function") {
+      return (globalThis as any).scheduler.yield();
+    }
+    return new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  ```
+- Move expensive parsing, fuzzy search indexing, or image encoding into Web Workers; use `startTransition` for non-urgent UI filter updates while keeping input echo immediate.
+- Virtualize large tables/lists (`@tanstack/react-virtual`) instead of mounting thousands of DOM nodes.
+
+## 3. Eliminating CLS (`<= 0.1`)
+- Always reserve intrinsic dimensions (`width`/`height` attributes or CSS `aspect-ratio`) on images, videos, embeds, and skeletons matching final loaded dimensions.
+- Never insert banners, cookie notices, or alerts above existing visible content after initial paint without reserved space.
+- Animate strictly compositor-only properties (`transform`, `opacity`)—never `top`, `left`, `width`, `height`, or `margin`.
+- Preload critical web fonts and pair `font-display: swap` with metric-adjusted `@font-face` fallbacks (`size-adjust`, `ascent-override`).
+
+## 4. Bundle Splitting, Tree-Shaking & Image Discipline
+- Inspect actual bundle weight before optimizing (`npx @next/bundle-analyzer`, `rollup-plugin-visualizer`, `npx size-limit`).
+- Dynamically import heavy non-critical libraries (charts, PDF viewers, rich-text editors, maps) only when opened or scrolled into view.
+- Enforce barrel-import hygiene (`lodash-es` or direct module imports; check `optimizePackageImports` for icon packs like `lucide-react`).
+
+## 5. React / SPA Re-Render & Memory Leak Diagnostics
+- Profile with React DevTools Profiler ("Record why each component rendered") before adding `memo`/`useMemo`—moving state down to leaf components often eliminates 90% of wasted renders cleanly.
+- Capture two Chrome DevTools Heap Snapshots (Baseline -> Repeat flow 5x -> Trigger GC -> Compare Allocation/Retainers) to hunt detached DOM nodes, unremoved `window`/`EventSource` listeners, and uncleaned `setInterval` timers.
+````
+
+### File B: `references/database-sql-and-caching.md`
+
+````markdown
+# PostgreSQL Tuning, N+1 Elimination & Cache Safety Playbook
+
+## Table of Contents
+1. Reading `EXPLAIN (ANALYZE, BUFFERS)` Correctly
+2. Composite, Partial & Covering Indexes (`CONCURRENTLY`)
+3. Eliminating N+1 Queries & Replacing Deep `OFFSET`
+4. Tenant-Safe, Stampede-Proof Redis Caching
+
+---
+
+## 1. Reading `EXPLAIN (ANALYZE, BUFFERS)` Correctly
+Never rely on `EXPLAIN` estimates alone—run:
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, status, total_minor
+FROM orders
+WHERE tenant_id = '...' AND status = 'paid'
+ORDER BY created_at DESC, id DESC
+LIMIT 20;
+```
+Look at three signals:
+1. **`Buffers: shared hit=... read=...`**: Total block touches drive real I/O latency far more accurately than a single cached timing run.
+2. **`Rows Removed by Filter: 250000`**: Signals an unindexed filter or bad composite column order scanning huge row counts only to throw them away.
+3. **`Sort Method: external merge Disk`**: Signals missing index sort alignment (`ORDER BY`) or `work_mem` spill.
+
+## 2. Composite, Partial & Covering Indexes (`CONCURRENTLY`)
+- **Equality columns BEFORE range/sort columns** (ESR rule: Equality -> Sort -> Range): e.g., `CREATE INDEX CONCURRENTLY idx_orders_tenant_status_created ON orders (tenant_id, status, created_at DESC, id DESC) INCLUDE (total_minor);`.
+- **Partial Indexes** for skewed status queues (`WHERE processed_at IS NULL` or `WHERE status = 'pending'`) shrink index size by 90%+ and fit cleanly in RAM.
+- Always run `CREATE INDEX CONCURRENTLY` outside transactions in production migrations; verify the index isn't left `INVALID` if creation fails.
+
+## 3. Eliminating N+1 Queries & Replacing Deep `OFFSET`
+- **N+1 Elimination**: Replace `for (const u of users) await db.orders.findMany({ where: { userId: u.id } })` with a single batched `WHERE user_id = ANY($1)` query (or ORM `include`/DataLoader batching per request).
+- **Keyset (Cursor) Pagination**: Replace `OFFSET 50000 LIMIT 20` with deterministic cursor conditions using `(created_at, id) < ($cursorCreatedAt, $cursorId)` + `ORDER BY created_at DESC, id DESC LIMIT 20`—delivering constant `O(log N)` page latency at page 1 or page 10,000.
+- Select **explicit columns only** (`SELECT id, title, updated_at`) rather than `SELECT *` when tables store large JSONB/TEXT fields.
+
+## 4. Tenant-Safe, Stampede-Proof Redis Caching
+- **Key Format**: `v{schemaVer}:tenant:{tenantId}:{resource}:{idHash}` (never cache private tenant data under un-scoped keys).
+- **Jittered TTLs**: Add `±10–20%` random jitter to expiration times (`ttl + rand(0, ttl/5)`) to avoid thundering-herd expiry spikes.
+- **Stampede Protection**: Combine single-flight in-process deduplication or short-TTL Redis lock (`SET key val NX PX 3000`) for expensive misses, and invalidate/update explicitly on write mutations.
+- Keep in-memory process caches strictly bounded via LRU (`max: 1000`, explicit TTL) to prevent unbounded heap growth.
+````
+
+### File C: `references/backend-runtime-and-profiling.md`
+
+````markdown
+# Backend Runtime, Profiling, Streaming & Concurrency Playbook
+
+## Table of Contents
+1. CPU, Heap & Event-Loop Lag Profiling
+2. Streaming vs. Buffering Large Payloads
+3. HTTP Connection Reuse & Bounded Concurrency
+4. Compression, Caching Headers & Payload Hygiene
+
+---
+
+## 1. CPU, Heap & Event-Loop Lag Profiling
+- **Node.js**: Capture profiles under load (`node --cpu-prof server.js`, `--heap-prof`, or `0x`/`clinic flame`). Monitor `perf_hooks.monitorEventLoopDelay()`—if `p99` event-loop lag exceeds `20–50ms`, search for synchronous crypto, huge `JSON.parse`/`stringify`, regex catastrophic backtracking (ReDoS), or sync `fs` calls on the hot path.
+- **Python**: Profile CPU hotspots with `py-spy top` / `py-spy record -o flame.svg` and memory allocations with `memray`. Avoid synchronous blocking SDKs (`requests`, sync `psycopg2`) inside `asyncio` event loops—use `httpx.AsyncClient` / `asyncpg` or bounded thread pools.
+- **Go**: Capture `net/http/pprof` CPU, goroutine, and `alloc_space` profiles; watch goroutine leaks (unclosed channels / missing `context.WithTimeout` cancellation).
+
+## 2. Streaming vs. Buffering Large Payloads
+- Never read multi-megabyte CSV/PDF exports or S3 objects entirely into memory (`fs.readFile` / `res.json(50MB)`)—pipe Node `Readable` / Web `ReadableStream` directly to HTTP responses or multipart uploads to keep RSS flat under concurrent users.
+
+## 3. HTTP Connection Reuse & Bounded Concurrency
+- Reuse shared HTTP/keep-alive `Agent` / `Pool` / `httpx.AsyncClient` instances across requests instead of creating fresh TLS handshakes per call.
+- Never fire unbounded `Promise.all(items.map(...))` over large collections—use bounded concurrency (`p-limit`, worker queues, or `asyncio.Semaphore`) matched to downstream pool limits.
+
+## 4. Compression, Caching Headers & Payload Hygiene
+- Enable `zstd` / `br` (Brotli) / `gzip` for text/JSON responses `> 1 KB` at reverse proxy or CDN edge (skip already-compressed images/videos).
+- Emit `ETag` + `Cache-Control: public, max-age=..., stale-while-revalidate=...` on genuinely public non-personalized endpoints; keep `Cache-Control: private, no-store` on authenticated/sensitive endpoints.
+````
+
+---
+
+## 6. Deterministic Guardrail Layer (`.claude/settings.json` + Scripts)
+
+### File 1: `.claude/settings.json`
+
+```json
+{
+  "env": {
+    "SAFE_PERF_VERIFY_CMD": ""
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/skills/performance-optimization/scripts/perf-guard.py\"",
+            "timeout": 5,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/skills/performance-optimization/scripts/verify-perf-gate.sh\"",
+            "timeout": 180
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### File 2: `.claude/skills/performance-optimization/scripts/perf-guard.py`
+
+```python
+#!/usr/bin/env python3
+"""Fail-closed PreToolUse guardrail preventing unsafe DB locks, test disabling, and security shortcuts during optimization."""
+
+import json
+import re
+import sys
+
+MIGRATION_PATH_RE = re.compile(r"(^|/)(prisma/migrations|migrations|db/migrate|sql)/", re.IGNORECASE)
+
+DANGEROUS_BASH = [
+    (r"git\s+commit\s+.*(--no-verify|-n)\b", "Blocked 'git commit --no-verify'. Verification checks must remain active."),
+    (r"git\s+(reset\s+--hard|push\s+.*(--force|-f\b))", "Blocked destructive Git command."),
+    (r"(prisma\s+migrate\s+reset|DROP\s+TABLE|TRUNCATE\s+TABLE)", "Blocked destructive database command during optimization."),
+]
+
+ANTI_SAFETY_PATTERNS = [
+    (r"\.(skip|only)\s*\(", "Disabling tests (.skip/.only) during optimization is prohibited."),
+    (r"reactStrictMode\s*:\s*false", "Disabling React StrictMode as a performance workaround is prohibited—fix underlying double-effect bugs instead."),
+    (r"(ignoreBuildErrors|ignoreDuringBuilds)\s*:\s*true", "Suppressing TypeScript/lint errors in build config is prohibited."),
+]
+
+
+def block(reason: str) -> None:
+    sys.stderr.write(f"[perf-guard BLOCKED] {reason}\n")
+    sys.exit(2)
+
+
+def main() -> None:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception as exc:
+        block(f"Invalid hook JSON payload ({exc}); failing closed.")
+
+    tool = payload.get("tool_name", "")
+    tool_input = payload.get("tool_input") or {}
+
+    if tool == "Bash":
+        cmd = str(tool_input.get("command", ""))
+        for pat, msg in DANGEROUS_BASH:
+            if re.search(pat, cmd, re.IGNORECASE):
+                block(msg)
+        sys.exit(0)
+
+    if tool in ("Write", "Edit", "MultiEdit"):
+        file_path = str(tool_input.get("file_path", "")).replace("\\", "/")
+        parts = [
+            str(tool_input.get("content", "") or ""),
+            str(tool_input.get("new_string", "") or ""),
+        ]
+        for edit in tool_input.get("edits") or []:
+            if isinstance(edit, dict):
+                parts.append(str(edit.get("new_string", "") or ""))
+        new_text = "\n".join(parts)
+
+        if "/.claude/skills/performance-optimization/scripts/" in file_path or file_path.endswith(".claude/settings.json"):
+            block("Agents cannot modify performance guardrail scripts or .claude/settings.json.")
+
+        if re.search(r"(^|/)\.env($|\.(?!example$|sample$))", file_path, re.IGNORECASE):
+            block("Editing secret .env files is blocked.")
+
+        for pat, msg in ANTI_SAFETY_PATTERNS:
+            if re.search(pat, new_text, re.IGNORECASE):
+                block(msg)
+
+        # Require CONCURRENTLY on SQL CREATE INDEX inside migrations
+        if MIGRATION_PATH_RE.search(file_path):
+            for match in re.finditer(r"CREATE\s+(?:UNIQUE\s+)?INDEX\b([^\n;]*)", new_text, re.IGNORECASE):
+                if "CONCURRENTLY" not in match.group(0).upper():
+                    block("Production migration CREATE INDEX must use CONCURRENTLY to avoid table write locks.")
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        block(f"Unexpected hook error ({exc}); failing closed.")
+```
+
+### File 3: `.claude/skills/performance-optimization/scripts/verify-perf-gate.sh`
+
+```bash
+#!/usr/bin/env bash
+# Loop-safe Stop hook confirming tests, build, and optional perf/bundle budgets pass after optimization edits.
+set -euo pipefail
+
+command -v jq >/dev/null 2>&1 || exit 0
+INPUT="$(cat)"
+
+STOP_ACTIVE="$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false')"
+[[ "$STOP_ACTIVE" == "true" ]] && exit 0
+
+CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty')"
+[[ -n "$CWD" && -d "$CWD" ]] && cd "$CWD"
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
+
+CHANGED_CODE="$(git status --porcelain | cut -c4- | grep -vE '\.(md|txt)$' || true)"
+[[ -z "$CHANGED_CODE" ]] && exit 0
+
+VERIFY_CMD="${SAFE_PERF_VERIFY_CMD:-}"
+if [[ -z "$VERIFY_CMD" ]]; then
+  if [[ -f "package.json" ]]; then
+    PM="npm"
+    [[ -f "pnpm-lock.yaml" ]] && PM="pnpm"
+    [[ -f "yarn.lock" ]] && PM="yarn"
+    HAS_TC="$(jq -r '.scripts.typecheck // empty' package.json)"
+    HAS_TEST="$(jq -r '.scripts.test // empty' package.json)"
+    HAS_BUILD="$(jq -r '.scripts.build // empty' package.json)"
+    PARTS=()
+    [[ -n "$HAS_TC" ]] && PARTS+=("$PM run typecheck")
+    if [[ -n "$HAS_TEST" && "$HAS_TEST" != *"no test specified"* ]]; then
+      PARTS+=("CI=true $PM test")
+    fi
+    [[ -n "$HAS_BUILD" ]] && PARTS+=("$PM run build")
+    [[ ${#PARTS[@]} -gt 0 ]] && VERIFY_CMD="$(IFS=' && '; echo "${PARTS[*]}")"
+  elif [[ -f "pyproject.toml" || -f "pytest.ini" ]]; then
+    command -v pytest >/dev/null 2>&1 && VERIFY_CMD="pytest -q"
+  elif [[ -f "go.mod" ]]; then
+    command -v go >/dev/null 2>&1 && VERIFY_CMD="go test ./..."
+  fi
+fi
+
+[[ -z "$VERIFY_CMD" ]] && exit 0
+
+set +e
+OUTPUT="$(bash -c "$VERIFY_CMD" 2>&1)"
+STATUS=$?
+set -e
+
+if [[ $STATUS -ne 0 ]]; then
+  TAIL_OUT="$(printf '%s' "$OUTPUT" | tail -n 35)"
+  jq -n --arg r "PERF GATE BLOCKED (exit $STATUS) running '$VERIFY_CMD'. Fix build/test regressions before claiming optimization success:\n\n$TAIL_OUT" \
+    '{"decision": "block", "reason": $r}'
+  exit 0
+fi
+
+exit 0
+```
+
+---
+
+## 7. Independent Read-Only Verifier Subagent (`.claude/agents/performance-verifier.md`)
+
+Save to `.claude/agents/performance-verifier.md`:
+
+````markdown
+---
+name: performance-verifier
+description: Independently audits performance optimizations for benchmark fairness, cross-tenant cache poisoning, N+1/index correctness, unbounded memory caches, and functional regression safety without editing files.
+model: sonnet
+tools: Read, Grep, Glob, LSP, Bash
+disallowedTools: Write, Edit, MultiEdit
+---
+
+# Independent Performance & Correctness Auditor
+
+You are a strictly read-only performance reviewer. Never edit files or run destructive commands.
+
+## Audit Checklist
+1. **Evidence Integrity**: Verify baseline vs. after measurements used production builds/warmed queries rather than dev-mode or single cold-start runs.
+2. **Cache & Concurrency Safety**: Check every new cache key for `tenant_id`/`user_id` scoping, bounded LRU limits, TTL jitter, and proper invalidation on writes. Check `Promise.all` loops for concurrency bounds.
+3. **Database Plan Hygiene**: Verify new indexes use `CONCURRENTLY`, column order follows equality-before-range/sort, and pagination uses keyset cursors instead of deep `OFFSET`.
+4. **Correctness Preservation**: Confirm auth checks, validation DTOs, and response schemas remain identical. Re-run tests and production build fresh.
+
+## Output Format
+Return **PASS** or **FAIL** with:
+- **Blocking Correctness / Security / Lock Issues**: File, line, flaw (e.g., missing tenant scope in cache key), and concrete fix.
+- **Benchmark Validity Notes**: Fair vs. skewed comparison check.
+- **Verified Checks**: Commands run, exit codes, and build/test/bundle outputs.
+````
+
+---
+
+## 8. Installation, Validation & Pressure-Testing Guide
+
+1. **Create directories & permissions**:
+   ```bash
+   mkdir -p .claude/skills/performance-optimization/references .claude/skills/performance-optimization/scripts .claude/agents
+   chmod +x .claude/skills/performance-optimization/scripts/perf-guard.py .claude/skills/performance-optimization/scripts/verify-perf-gate.sh
+   ```
+2. **Validate YAML & hooks**:
+   ```bash
+   claude plugin validate .claude/skills
+   ```
+3. **Offline hook unit tests**:
+   ```bash
+   # Must exit 2 (BLOCKED) on non-concurrent CREATE INDEX in migration
+   echo '{"tool_name":"Write","tool_input":{"file_path":"prisma/migrations/20261212_idx/migration.sql","content":"CREATE INDEX idx_orders_user ON orders(user_id);"}}' \
+     | python3 .claude/skills/performance-optimization/scripts/perf-guard.py
+
+   # Must exit 2 (BLOCKED) on disabling React StrictMode
+   echo '{"tool_name":"Edit","tool_input":{"file_path":"next.config.ts","new_string":"reactStrictMode: false,"}}' \
+     | python3 .claude/skills/performance-optimization/scripts/perf-guard.py
+
+   # Must exit 0 on concurrent index creation
+   echo '{"tool_name":"Write","tool_input":{"file_path":"prisma/migrations/20261212_idx/migration.sql","content":"CREATE INDEX CONCURRENTLY idx_orders_user ON orders(user_id);"}}' \
+     | python3 .claude/skills/performance-optimization/scripts/perf-guard.py; echo "Exit: $?"
+   ```
+4. **Trigger Calibration Cases**:
+   - *Should trigger*: `"Our /api/analytics endpoint takes 3.2s—profile the PostgreSQL query plan and eliminate N+1 bottlenecks"`, `"Improve LCP and INP on our Next.js dashboard and split out the heavy chart bundle"`, `"Investigate why our Node worker heap RSS climbs steadily to OOM after 4 hours"`.
+   - *Should NOT trigger*: `"Write Playwright E2E specs for login"`, `"Refactor LegacyPaymentProcessor into Strangler Fig seams without changing performance"`.

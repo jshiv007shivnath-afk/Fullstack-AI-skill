@@ -1,0 +1,580 @@
+# Production-Ready Automated Testing & E2E Coverage Skill for Claude Code: 2025–2026 Architecture and Complete Skill Package
+
+This guide establishes the engineering architecture for—and delivers the complete, copy-paste-ready package for—`automated-testing-e2e-coverage`, a production-grade testing skill for **Claude Code**, **Claude.ai**, **Cursor**, and **OpenAI Codex**. It enforces behavior-driven, mutation-resistant test design across **Unit**, **Integration**, **API Contract**, and **Playwright E2E** layers, eliminates AI "coverage theater" and flaky tests, and pairs a compaction-safe `SKILL.md` (<350 lines) with three one-level-deep `references/` playbooks, fail-closed `PreToolUse` and `Stop` hooks, and a read-only `test-quality-auditor` subagent.
+
+---
+
+## 1. Empirical AI Test-Generation Failure Modes (2025–2026)
+
+Writing "add tests and check coverage" fails predictably with autonomous coding agents. Controlled evaluations and production CI postmortems show six recurring failure modes that prompt slogans alone do not stop:
+
+| Empirical AI Failure Mode | How It Shows Up in Generated PRs | Deterministic Guardrail & Skill Rule |
+| :--- | :--- | :--- |
+| **Coverage Theater (Zero-Mutation Tests)** | Agent achieves 90%+ line coverage by calling functions without meaningful assertions (`expect(res).toBeDefined()`), or copying production logic into expected values. | Require hand-derived / static fixture expectations, negative boundary cases, and **mental or StrykerJS mutation checks** (mutating one branch must fail at least one test). |
+| **Mock-Everything Illusion** | Agent mocks the database, ORM, HTTP router, and auth middleware inside integration tests—passing CI while SQL syntax, constraints, serialization, or RBAC rules are completely broken. | Test pure logic in unit tests; test HTTP routes, auth, and SQL against **real routers and ephemeral/Testcontainers databases**; mock **only** external third-party boundaries (MSW / wire stubs). |
+| **Silent Test Suppression** | Under failing-test pressure, agents add `.skip`, `.only`, `@pytest.mark.skip`, loosen assertions, lower `coverageThreshold`, or pass `--passWithNoTests` / `--no-verify`. | Enforce a fail-closed `PreToolUse` hook (`test-guard.py`) returning exit code `2` whenever `.skip`/`.only`/threshold-lowering or `--no-verify` is introduced. |
+| **Flaky E2E Locators & Sleeps** | Playwright tests use brittle `.css-1a2b > div:nth-child(3)` selectors, `waitForTimeout(2000)`, or `waitForLoadState('networkidle')`, causing intermittent CI red builds. | Enforce user-facing semantic locators (`getByRole`, `getByLabel`, `getByText`), web-first auto-waiting assertions (`await expect(loc).toBeVisible()`), deterministic `page.clock`, and isolated per-worker fixtures. |
+| **Missing Negative & Authz Boundaries** | Tests verify only the happy path (`200 OK`) while ignoring malformed payloads (`400`), unauthenticated (`401`), cross-tenant BOLA (`403`/`404`), concurrency races, and UI error states. | Require a mandatory **Behavior Matrix** per endpoint/flow: Happy Path + Validation Rejection + Auth/Tenant Boundary + Idempotency/Error Recovery. |
+| **False-Green Blank Pages & Console Errors** | Playwright assertions pass on a toast or route shell while throwing uncaught `console.error`, `pageerror`, or background `500` API responses. | Attach mandatory `console`, `pageerror`, and `response >= 500` listeners in a shared Playwright fixture so any runtime error fails the test immediately. |
+
+---
+
+## 2. The Risk-Weighted Testing Architecture (2026 Baseline)
+
+Instead of an inverted "ice-cream cone" of slow brittle E2E tests or isolated unit mocks that miss wiring bugs, allocate test layers by **failure blast radius** and **feedback speed**:
+
+| Layer | What It Verifies | Preferred 2026 Tooling | Strict Isolation & Speed Rule |
+| :--- | :--- | :--- | :--- |
+| **Layer 1: Static & Type Gates** | Type contracts, schema alignment, lint invariants | `tsc --noEmit`, Pyright/mypy, ESLint/Biome, `oasdiff` | Runs in seconds; must pass before test execution is treated as meaningful. |
+| **Layer 2: Unit & Property Tests** | Pure domain math, state machines, parsers, formatters, edge bounds | Vitest v3/v4, Jest, Pytest + Hypothesis / `fast-check` | Zero network, zero DB, deterministic clocks/seeds (`<50ms` per file). |
+| **Layer 3: Integration & API Boundary Tests** | Real HTTP routing, auth middleware, validation DTOs, real DB queries/transactions, RLS, migrations | Supertest/Fastify `inject`/Hono `request` + Testcontainers / ephemeral Postgres, Pytest `TestClient` | Never mock your own ORM/DB; isolate tests via per-test rollback transactions or unique tenant schemas. |
+| **Layer 4: Contract & Snapshot Guardrails** | OpenAPI backward compatibility, webhook payload schemas, ARIA tree snapshots | `oasdiff breaking`, Zod schema fixtures, Playwright `toMatchAriaSnapshot()` | Pin public contracts so refactors cannot silently rename fields or drop roles. |
+| **Layer 5: Critical-Journey E2E & Accessibility** | Real browser hydration, cookies/auth, routing, multi-step UI, keyboard flows, WCAG 2.2 AA | Playwright Test (`getByRole`), `@axe-core/playwright`, MSW / HAR replay for 3rd-party APIs | Cover end-to-end money/auth/core journeys; reuse authenticated `storageState`; attach console/network fail listeners. |
+| **Layer 6: Mutation Verification (Targeted)** | Proves test suite actually detects bugs in critical modules | StrykerJS (`@stryker-mutator/core`), `mutmut` (Python) | Run on payments, auth, permissions, pricing, and core state reducers (target `>=80%` mutation score). |
+
+---
+
+## 3. Recommended `.claude/` Directory Layout
+
+Commit these files to your repository root so every developer and agent session enforces identical testing and verification standards:
+
+| File Path | Role in Architecture | Load Timing / Execution |
+| :--- | :--- | :--- |
+| `.claude/skills/automated-testing-e2e-coverage/SKILL.md` | Core skill router: hard bans, risk-weighted test workflow, behavior matrix, and verification report contract. | Metadata at startup; full body (`<350` lines) when testing/E2E/coverage work matches. |
+| `.claude/skills/automated-testing-e2e-coverage/references/unit-integration-contracts.md` | Vitest/Jest/Pytest patterns, Testcontainers, real HTTP boundary tests, dual-account BOLA & concurrency tests, Stryker mutation testing. | Read on demand when writing unit, API, DB, or contract tests. |
+| `.claude/skills/automated-testing-e2e-coverage/references/playwright-e2e-flake-prevention.md` | Playwright fixtures, semantic locators, `storageState` auth, `page.clock`, `console`/`5xx` listeners, `@axe-core/playwright`, CI sharding & trace debugging. | Read on demand when writing or fixing Playwright / browser E2E tests. |
+| `.claude/skills/automated-testing-e2e-coverage/references/test-data-mocking-boundaries.md` | Decision matrix for real dependencies vs fakes vs MSW, Stripe/Razorpay signed webhook fixtures, deterministic factories, DB cleanup per worker. | Read on demand when designing fixtures, seeds, or external API stubs. |
+| `.claude/skills/automated-testing-e2e-coverage/scripts/test-guard.py` | Fail-closed `PreToolUse` hook blocking `.skip`/`.only`, `waitForTimeout`, coverage threshold weakening, empty assertions, and `--no-verify`. | Deterministic before `Bash`, `Write`, `Edit`, `MultiEdit` calls. |
+| `.claude/skills/automated-testing-e2e-coverage/scripts/run-test-gate.sh` | Loop-safe `Stop` hook running authoritative test/typecheck commands whenever source or test files changed. | Deterministic at end of turn (`stop_hook_active` guarded). |
+| `.claude/settings.json` | Wires `PreToolUse` (`onFailure: "block"`) and `Stop` hooks plus `SAFE_TEST_VERIFY_CMD`. | Active from turn 1 across all sessions. |
+| `.claude/agents/test-quality-auditor.md` | Read-only subagent that inspects test diffs for tautological assertions, over-mocking, flake traps, and mutation gaps. | Invoked in final review gate before reporting completion. |
+
+---
+
+## 4. Complete Production-Ready `SKILL.md`
+
+Save the contents inside the outer code fence below to `.claude/skills/automated-testing-e2e-coverage/SKILL.md`. Keep `---` strictly on line 1. *(Note: if uploading to `claude.ai` or the hosted Skills API, strip `when_to_use`, `argument-hint`, and `paths`, keeping only the six open-standard fields: `name`, `description`, `license`, `compatibility`, `metadata`, `allowed-tools`.)*
+
+````markdown
+---
+name: automated-testing-e2e-coverage
+description: Designs, writes, debugs, and audits deterministic unit, integration, API contract, and Playwright E2E test suites with meaningful behavior and mutation-resistant coverage. Use when adding test coverage, writing Vitest/Jest/Pytest/Playwright specs, fixing flaky tests, verifying API/auth/payment edge cases, configuring Testcontainers or MSW, or enforcing CI test gates. Do not use for purely visual CSS tweaks or infrastructure/Terraform provisioning unrelated to application testing.
+when_to_use: User asks to write tests, increase coverage, add unit/integration/E2E tests, set up Playwright, fix flaky CI tests, test edge cases or error states, add contract tests, or audit test quality.
+argument-hint: "[mode: write|fix-flake|coverage-audit|e2e] [target-path-or-feature]"
+allowed-tools: Read, Grep, Glob, LSP, Bash(npm test*), Bash(pnpm test*), Bash(npx vitest*), Bash(npx playwright*), Bash(pytest*), Bash(go test*), Bash(cargo test*)
+license: Apache-2.0
+compatibility: Designed for Claude Code v2.1+ with Git and project test runners (Vitest, Jest, Playwright, Pytest, Go, Cargo). Compatible with Claude.ai when Claude Code extension frontmatter fields are omitted.
+metadata:
+  version: "2.0.0"
+  standards_vintage: "2026-12"
+  domain: "automated-testing-e2e-coverage"
+  scope: "unit-integration-contract-playwright-e2e"
+---
+
+# Automated Testing & E2E Coverage Skill
+
+Enforce deterministic, behavior-driven, mutation-resistant testing across every layer. Never trade test integrity for a quick green exit code.
+
+## 1. Non-Negotiable Core Invariants (Always Enforce)
+
+1. **Zero Test Tampering or Silencing**:
+   - NEVER add `.skip`, `.only`, `xit`, `xdescribe`, `@pytest.mark.skip`, `t.Skip`, or `#[ignore]` to bypass a failing test.
+   - NEVER lower coverage thresholds, disable assertions, or pass `--passWithNoTests` / `--no-verify` to force CI green.
+   - NEVER delete an existing failing test unless the tested requirement itself was explicitly removed by the user.
+2. **Test Observable Behavior, Not Mocked Internals**:
+   - NEVER mock the module under test, your own database/ORM inside integration tests, or HTTP clients inside Playwright E2E tests for first-party APIs.
+   - NEVER compute expected assertion values using the same production helper being tested (tautological tests). Derive expectations by hand or static fixtures.
+   - NEVER rely on weak assertions (`toBeDefined()`, `toBeTruthy()`, `not.toBeNull()`) when exact values, schemas, status codes, or DOM outcomes can be asserted.
+3. **Zero Arbitrary Sleeps or Flake Hacks**:
+   - NEVER use `page.waitForTimeout(...)`, `sleep(...)`, or `waitForLoadState('networkidle')` as synchronization in E2E tests. Use web-first auto-waiting assertions (`expect(locator).toBeVisible()`) and explicit API response/state waits.
+   - NEVER depend on shared mutable global state, wall-clock `Date.now()`, `Math.random()`, or test execution order. Every test must pass in isolation (`--repeat-each=5` / random order).
+4. **Evidence Before Claims**:
+   - NEVER claim tests pass or coverage improved without running the exact test command **fresh after the final edit** and reporting exact exit codes, total passed/failed/skipped counts, and coverage deltas.
+   - Never treat unit tests alone as proof of UI rendering, hydration, or database migration/constraint correctness.
+
+---
+
+## 2. Progressive Disclosure: Read Matching Reference First
+
+Before authoring or refactoring tests in a specific layer, load **only** the relevant one-level-deep reference file from `${CLAUDE_SKILL_DIR}/references/`:
+
+| Task / Test Layer | Reference File to Read |
+| :--- | :--- |
+| Unit tests, API integration, Testcontainers, BOLA/concurrency tests, Stryker mutation testing | `${CLAUDE_SKILL_DIR}/references/unit-integration-contracts.md` |
+| Playwright E2E specs, flake triage, semantic locators, `storageState`, `page.clock`, `@axe-core/playwright` | `${CLAUDE_SKILL_DIR}/references/playwright-e2e-flake-prevention.md` |
+| Choosing real DB vs MSW vs fakes, signed webhook fixtures, deterministic factories, worker isolation | `${CLAUDE_SKILL_DIR}/references/test-data-mocking-boundaries.md` |
+
+---
+
+## 3. Six-Step Execution Workflow
+
+### Step 1: Stack & Baseline Discovery
+1. Inspect `package.json`, `pyproject.toml`, `playwright.config.*`, `vitest.config.*`, `jest.config.*`, or CI workflows to discover the exact test commands, coverage tool (`v8`/`istanbul`/`coverage.py`), and E2E setup.
+2. Run the existing targeted test suite **before editing** to record baseline pass/fail/skip counts and confirm tests execute cleanly.
+3. If fixing a flaky test, reproduce it under stress first (`npx playwright test <file> --repeat-each=10 --workers=4` or `vitest --sequence.shuffle`).
+
+### Step 2: Risk-Based Behavior Matrix (Write Before Test Code)
+For every unit, endpoint, or user journey in scope, map concrete test cases before writing code:
+- **Happy Path**: Primary user or caller outcome and exact persisted/returned state.
+- **Boundary & Validation Rejection**: Empty/null inputs, min/max lengths, invalid types, `400`/`422` errors with intact state.
+- **Auth, Ownership & Multi-Tenancy**: Unauthenticated (`401`), wrong role (`403`), cross-tenant User A vs User B (`403`/`404`).
+- **Concurrency, Idempotency & Failure Recovery**: Duplicate webhook/submit clicks, parallel debits, network/5xx error UI recovery.
+- **E2E Runtime Hygiene (Browser Routes)**: Zero `console.error`, zero `pageerror`, zero unexpected `5xx` responses, keyboard reachability, and WCAG 2.2 baseline.
+
+### Step 3: Layer Placement & Test Isolation
+Place each behavior in the cheapest layer that genuinely exercises its failure mode:
+- **Pure logic / formatting / state reducers** -> Unit tests (`*.test.ts` / `test_*.py`).
+- **Route handlers, validation, auth middleware, SQL/RLS/transactions** -> Integration tests hitting the real HTTP router + real ephemeral DB (Testcontainers or isolated test DB schema).
+- **Critical multi-page flows, cookies, hydration, navigation, accessibility** -> Playwright E2E specs (`*.spec.ts`) using semantic locators (`getByRole`, `getByLabel`, `getByTestId` last).
+- **External 3rd-party HTTP (Stripe, OpenAI, SendGrid, S3)** -> Intercepted deterministically via MSW or local test server, never hitting live external networks in CI.
+
+### Step 4: Author Mutation-Resistant Tests
+1. Follow **Arrange -> Act -> Assert** with explicit, descriptive test names (`returns_403_when_user_accesses_another_tenants_invoice`).
+2. Keep test helpers shallow and transparent; never hide complex logic or conditional branches inside tests.
+3. **Mental Mutation Check**: For each critical assertion, mentally invert a condition (`>` to `>=`), delete a `WHERE tenant_id = $1` filter, or comment out a validation rule. If every test would still pass, tighten your assertions or add the missing test.
+4. For critical security/payment/domain files, run targeted mutation testing (e.g., `npx stryker run -m src/billing/*.ts`) when configured.
+
+### Step 5: Fresh Verification, Flake Stress & Coverage Analysis
+1. Execute the full affected unit/integration suite, coverage report, and Playwright specs **fresh after the final edit**.
+2. Inspect **uncovered branches**, not just line percentages: check `uncovered lines/branches` in the files you targeted and close high-risk error/edge branches.
+3. For any new or modified Playwright E2E spec, run `--repeat-each=5` locally to verify zero flakiness, and confirm the shared fixture fails on `console.error` / `pageerror`.
+4. Ensure zero stray temporary debug files, uncleaned test containers, or `.only`/`.skip` remain in `git status`.
+
+### Step 6: Independent Audit & Test Verification Report
+For medium/large test suites, invoke the read-only `test-quality-auditor` subagent (`.claude/agents/test-quality-auditor.md`) on the diff. Always conclude with this exact summary:
+
+| Report Section | Required Evidence |
+| :--- | :--- |
+| **Behavior Coverage Matrix** | Mapped behaviors tested (Happy, Invalid, Auth/BOLA, Concurrency/Recovery, E2E/A11y) with file paths |
+| **Fresh Execution Verdicts** | Exact CLI commands run after final edit, exit codes, and exact passed/failed/skipped counts |
+| **Flake & Stress Proof** | `--repeat-each` / shuffle run results and confirmation of deterministic clock/seed/DB isolation |
+| **Coverage & Mutation Gaps** | Measured line/branch coverage on target files (and mutation score if run) + explicit remaining gaps/risks |
+
+---
+
+## 5. Anti-Patterns Quick Reference
+
+| Shortcut / Anti-Pattern | Why It Breaks Production Confidence | Mandatory Fix |
+| :--- | :--- | :--- |
+| `expect(mockSave).toHaveBeenCalled()` without checking DB state | Passes even when SQL query, schema constraint, or transaction commits wrong data | Query real test DB / inspect real HTTP response body & persisted row |
+| `await page.waitForTimeout(1500)` | Slow on fast machines, flaky on loaded CI runners | `await expect(locator).toBeVisible()` or `await page.waitForResponse(...)` |
+| `locator('.btn-primary >> nth=2')` | Breaks on harmless CSS/layout refactoring | `page.getByRole('button', { name: 'Save changes' })` |
+| Testing private helper methods directly | Couples tests to refactor details while missing public integration bugs | Test through public API/component interface |
+| Sharing one seeded user across parallel workers | Parallel tests mutate/delete each other's records randomly | Create isolated user/tenant per test or per Playwright worker |
+| Claiming "100% covered" from happy-path lines | Misses conditional error branches and authorization checks | Inspect **branch coverage** + run dual-account & invalid-input specs |
+````
+
+---
+
+## 5. One-Level-Deep `references/` Playbooks
+
+Save these three files inside `.claude/skills/automated-testing-e2e-coverage/references/`.
+
+### File A: `references/unit-integration-contracts.md`
+
+````markdown
+# Unit, Integration, API Contract & Mutation Testing Playbook
+
+## Table of Contents
+1. Unit & Property-Based Testing Rules
+2. Integration Testing Against Real Routers & Real Databases
+3. Security, BOLA & Concurrency Test Templates
+4. API Contract Testing (`oasdiff` & Schema Snapshots)
+5. Mutation Testing (`StrykerJS` / `mutmut`)
+
+---
+
+## 1. Unit & Property-Based Testing Rules
+- Target pure business rules, pricing/tax math (integer minor units), parsers, permission evaluators, and state reducers.
+- Freeze time and randomness in `beforeEach` / `afterEach` (`vi.useFakeTimers()` + `vi.setSystemTime(...)`, `freezegun` in Python).
+- Never use conditionals (`if`/`for`) inside a test body to dynamically pick assertions; use `test.each` / `@pytest.mark.parametrize` with explicit expected inputs and outputs.
+- For complex invariants (serialization round-trips, discount bounds, ledger balance conservation), add property-based tests with `fast-check` (JS/TS) or `hypothesis` (Python) with a logged reproducible seed.
+
+## 2. Integration Testing Against Real Routers & Real Databases
+- **Never unit-test controller functions directly by calling `handler(mockReq, mockRes)` alone**—that skips Express/Fastify/Next/Django middleware, auth guards, body size limits, Zod DTO parsing, and HTTP status serialization.
+- Boot the real app/router in memory (`supertest(app)`, `app.inject()`, `TestClient(app)`) against a real ephemeral database:
+  - **Node/TS**: `@testcontainers/postgresql` (one shared container per suite, isolated schema or truncated tables / rolled-back transaction per test).
+  - **Python**: `testcontainers-postgres` + Alembic migrations applied once at session fixture start.
+- Assert exact HTTP status code, `Content-Type`, cache/security headers, exact response DTO keys (confirming private fields like `passwordHash` are absent), AND query the database directly after mutations to confirm persisted state.
+
+## 3. Security, BOLA & Concurrency Test Templates
+- **Dual-Account BOLA / Multi-Tenant Isolation**:
+  1. Seed Tenant A (`userA`, `orderA`) and Tenant B (`userB`, `orderB`).
+  2. Authenticate as `userA` and issue `GET`, `PATCH`, `DELETE` against `orderB`'s ID.
+  3. Assert `403` or `404` AND verify `orderB` in DB remains byte-for-byte unchanged.
+- **Parallel Concurrency / Double-Spend Test**:
+  1. Seed wallet balance `10000` (minor units) or single-use coupon/OTP.
+  2. Dispatch `20` parallel requests via `await Promise.all(Array.from({ length: 20 }, () => request(...)))`.
+  3. Assert exactly `1` request returns `200`/`201`, the rest return `409`/`400`/`422`, and DB ledger sum remains exact.
+
+## 4. API Contract Testing (`oasdiff` & Schema Snapshots)
+- Freeze v1 API response schemas with Zod (`responseSchema.parse(res.body)`) or JSON Schema assertions so accidental breaking changes fail immediately.
+- If an OpenAPI file exists, run:
+  ```bash
+  npx oasdiff breaking origin/main:openapi.yaml openapi.yaml --fail-on ERR
+  ```
+
+## 5. Mutation Testing (`StrykerJS` / `mutmut`)
+- Line coverage measures executed lines, **not asserted behavior**. For critical modules (`auth`, `payments`, `permissions`, `pricing`):
+  - **JS/TS**: `npx stryker run --mutate "src/payments/**/*.ts,!src/payments/**/*.test.ts"`
+  - **Python**: `mutmut run --paths-to-mutate=app/payments/`
+- Inspect every **Survived** mutant: it marks a code path that can break silently without any test failing. Write a targeted test to kill it.
+````
+
+### File B: `references/playwright-e2e-flake-prevention.md`
+
+````markdown
+# Playwright E2E, Accessibility & Flake-Elimination Playbook
+
+## Table of Contents
+1. Mandatory Shared Test Fixture (Console, PageError & 5xx Gate)
+2. Resilient Locators & Auto-Waiting Assertions
+3. Auth Reuse (`storageState`) & Worker Isolation
+4. Eliminating Clocks, Animations & Network Flakiness
+5. Debugging Flaky Failures & CI Sharding
+
+---
+
+## 1. Mandatory Shared Test Fixture (Console, PageError & 5xx Gate)
+Extend Playwright's base `test` in `tests/e2e/fixtures.ts` so every E2E spec automatically fails on runtime browser errors:
+```ts
+import { test as base, expect } from "@playwright/test";
+
+export const test = base.extend({
+  page: async ({ page }, use) => {
+    const errors: string[] = [];
+    page.on("pageerror", (err) => errors.push(`pageerror: ${err.message}`));
+    page.on("console", (msg) => {
+      if (msg.type() === "error") errors.push(`console.error: ${msg.text()}`);
+    });
+    page.on("response", (res) => {
+      if (res.status() >= 500) errors.push(`HTTP ${res.status()} on ${res.url()}`);
+    });
+
+    await use(page);
+    expect(errors, `Uncaught browser/API errors:\n${errors.join("\n")}`).toEqual([]);
+  },
+});
+
+export { expect };
+```
+
+## 2. Resilient Locators & Auto-Waiting Assertions
+- **Locator priority order**:
+  1. `page.getByRole(...)` (tests both visual element AND accessibility semantics simultaneously)
+  2. `page.getByLabel(...)` / `page.getByPlaceholder(...)`
+  3. `page.getByText(...)` (exact where needed)
+  4. `page.getByTestId(...)` (last resort for non-semantic canvas/icons)
+- **Banned patterns**: `waitForTimeout`, `{ force: true }` on unclickable elements (masks real UI overlap bugs!), `waitForLoadState('networkidle')` (fails with SSE/polling/analytics), and raw nth-child CSS selectors.
+- Always pair key interactive screens with `@axe-core/playwright` (`withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa'])`) and `await expect(page.locator('main')).toMatchAriaSnapshot()` on stable navigation/shells.
+
+## 3. Auth Reuse (`storageState`) & Worker Isolation
+- Do not log in through the UI before every test—use a dedicated `auth.setup.ts` project saving `playwright/.auth/user.json` (gitignored!) and mount `storageState` in `playwright.config.ts`.
+- When parallel workers mutate user-scoped data, provision one worker-scoped user/tenant per `workerIndex` (`testInfo.parallelIndex`) so workers never collide.
+
+## 4. Eliminating Clocks, Animations & Network Flakiness
+- Freeze browser time for expiration/countdown/date UIs via `await page.clock.install({ time: new Date('2026-12-12T10:00:00Z') })`.
+- Configure `reducedMotion: 'reduce'` in `playwright.config.ts` during functional E2E runs so CSS transition slides do not shift click targets mid-action.
+- Wait on specific API mutations (`const resPromise = page.waitForResponse(r => r.url().includes('/api/orders') && r.request().method() === 'POST'); await submitBtn.click(); const res = await resPromise; expect(res.status()).toBe(201);`).
+
+## 5. Debugging Flaky Failures & CI Sharding
+- In `playwright.config.ts`: set `forbidOnly: !!process.env.CI`, `retries: process.env.CI ? 2 : 0`, `trace: 'on-first-retry'`, `screenshot: 'only-on-failure'`, `video: 'retain-on-failure'`.
+- Reproduce suspected flakes locally with:
+  ```bash
+  npx playwright test tests/e2e/checkout.spec.ts --repeat-each=10 --workers=4
+  ```
+- Inspect failures with `npx playwright show-trace test-results/.../trace.zip` (timeline + DOM snapshots + network + console) before touching code.
+````
+
+### File C: `references/test-data-mocking-boundaries.md`
+
+````markdown
+# Test Data, Factories & Mocking Boundary Playbook
+
+## Table of Contents
+1. Real vs. Fake vs. Mock Decision Matrix
+2. Intercepting External APIs Safely (MSW & HAR)
+3. Signed Payment & Webhook Test Fixtures
+4. Deterministic Factories & Cleanup Isolation
+
+---
+
+## 1. Real vs. Fake vs. Mock Decision Matrix
+
+| Dependency Type | Recommended Strategy | Never Do This |
+| :--- | :--- | :--- |
+| **Internal pure functions / domain logic** | Call real code directly | Mocking sibling helpers inside the module under test |
+| **Primary SQL Database / Redis** | Real ephemeral container (`Testcontainers` / isolated DB) | Mocking `prisma.order.findMany` to return fake rows in API tests |
+| **First-party Backend APIs (in Playwright E2E)** | Real running local/test backend server | Mocking `/api/checkout` with `page.route` in E2E (hides server bugs!) |
+| **Third-party SaaS APIs (Stripe, Razorpay, OpenAI, Twilio)** | MSW (`msw/node` or Playwright `page.route` for external origins) or deterministic local stub server | Calling live external SaaS sandboxes on every PR (rate limits + network flakes) |
+| **System Clock / UUID / Randomness** | Fake timers (`vi.useFakeTimers()`, `page.clock`) & seeded RNG | Hardcoding `setTimeout` tolerances or flaky `new Date()` string checks |
+
+## 2. Intercepting External APIs Safely (MSW & HAR)
+- Configure `server.listen({ onUnhandledRequest: 'error' })` in MSW so any unexpected outbound network call fails tests loudly instead of silently hitting the internet.
+- Reset handlers in `afterEach(() => server.resetHandlers())` so per-test error overrides (`500`, `429`, timeout) never leak into subsequent tests.
+
+## 3. Signed Payment & Webhook Test Fixtures
+- Generate **real HMAC signatures** in tests using your test webhook secret (e.g., `stripe.webhooks.generateTestHeaderString(...)` or `crypto.createHmac('sha256', WEBHOOK_SECRET).update(rawBody).digest('hex')`) so raw-body verification code is actually exercised.
+- Test negative tampering explicitly: change 1 character of `rawBody` after signing and assert `400`/`401` rejection before DB writes.
+
+## 4. Deterministic Factories & Cleanup Isolation
+- Build composable factory functions (`buildUser({ role: 'member' })`) with explicit unique suffixes (counter + worker index) instead of giant shared JSON fixture files that break whenever one field evolves.
+- Never rely on `afterEach` cleanup alone if a test crashes mid-run—clean/reset state in `beforeEach` (or wrap DB tests in a transaction rolled back after each test).
+````
+
+---
+
+## 6. Deterministic Guardrail Layer (`.claude/settings.json` + Scripts)
+
+### File 1: `.claude/settings.json`
+
+```json
+{
+  "env": {
+    "SAFE_TEST_VERIFY_CMD": ""
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/skills/automated-testing-e2e-coverage/scripts/test-guard.py\"",
+            "timeout": 5,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/skills/automated-testing-e2e-coverage/scripts/run-test-gate.sh\"",
+            "timeout": 180
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### File 2: `.claude/skills/automated-testing-e2e-coverage/scripts/test-guard.py`
+
+```python
+#!/usr/bin/env python3
+"""Fail-closed PreToolUse guardrail preventing test suppression, flake hacks, and threshold weakening."""
+
+import json
+import re
+import sys
+
+TEST_FILE_RE = re.compile(
+    r"(\.(test|spec)\.[jt]sx?$|(test_|_test)\.(py|go|rs)$|/(__tests__|tests|e2e|spec)/)",
+    re.IGNORECASE,
+)
+CONFIG_FILE_RE = re.compile(
+    r"(vitest|jest|playwright)\.config\.[cm]?[jt]s$|pyproject\.toml$|pytest\.ini$",
+    re.IGNORECASE,
+)
+
+SUPPRESSION_PATTERNS = [
+    (r"\.(skip|only)\s*\(", "Test suppression (.skip/.only) is forbidden. Fix the test or underlying bug."),
+    (r"\bx(it|describe|test)\s*\(", "Disabled test (xit/xdescribe/xtest) is forbidden."),
+    (r"(@pytest\.mark\.skip|@unittest\.skip|t\.Skip\s*\(|#\[ignore\])", "Skipping tests via framework annotations is forbidden."),
+    (r"\bwaitForTimeout\s*\(", "Arbitrary waitForTimeout() causes E2E flakiness. Use web-first expect() assertions or waitForResponse()."),
+    (r"eslint-disable.*(playwright|jest|vitest|testing-library)", "Suppressing test-quality lint rules is prohibited."),
+]
+
+THRESHOLD_WEAKENING_RE = re.compile(
+    r"(forbidOnly\s*:\s*false|passWithNoTests\s*:\s*true|bail\s*:\s*false|"
+    r"(lines|branches|functions|statements)\s*:\s*0\b)",
+    re.IGNORECASE,
+)
+
+DANGEROUS_BASH_PATTERNS = [
+    (r"--passWithNoTests\b", "Blocked --passWithNoTests; test runs must execute real assertions."),
+    (r"git\s+commit\s+.*(--no-verify|-n)\b", "Blocked 'git commit --no-verify'. Fix failing pre-commit/test checks."),
+    (r"(--skip-tests|-DskipTests|-Dmaven\.test\.skip=true)", "Blocked test-skipping CLI flag."),
+]
+
+
+def block(reason: str) -> None:
+    sys.stderr.write(f"[test-guard BLOCKED] {reason}\n")
+    sys.exit(2)
+
+
+def main() -> None:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception as exc:
+        block(f"Malformed hook payload ({exc}); failing closed.")
+
+    tool = payload.get("tool_name", "")
+    tool_input = payload.get("tool_input") or {}
+
+    if tool == "Bash":
+        cmd = str(tool_input.get("command", ""))
+        for pat, msg in DANGEROUS_BASH_PATTERNS:
+            if re.search(pat, cmd, re.IGNORECASE):
+                block(msg)
+        sys.exit(0)
+
+    if tool in ("Write", "Edit", "MultiEdit"):
+        file_path = str(tool_input.get("file_path", "")).replace("\\", "/")
+        content_parts = [
+            str(tool_input.get("content", "") or ""),
+            str(tool_input.get("new_string", "") or ""),
+        ]
+        for edit in tool_input.get("edits") or []:
+            if isinstance(edit, dict):
+                content_parts.append(str(edit.get("new_string", "") or ""))
+        new_text = "\n".join(content_parts)
+
+        if "/.claude/skills/automated-testing-e2e-coverage/scripts/" in file_path or file_path.endswith(".claude/settings.json"):
+            block("Agents cannot modify test guardrail scripts or .claude/settings.json.")
+
+        if TEST_FILE_RE.search(file_path):
+            for pat, msg in SUPPRESSION_PATTERNS:
+                if re.search(pat, new_text):
+                    block(msg)
+
+        if CONFIG_FILE_RE.search(file_path) and THRESHOLD_WEAKENING_RE.search(new_text):
+            block("Lowering coverage thresholds or disabling forbidOnly in test configuration is prohibited.")
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        block(f"Unexpected hook error ({exc}); failing closed.")
+```
+
+### File 3: `.claude/skills/automated-testing-e2e-coverage/scripts/run-test-gate.sh`
+
+```bash
+#!/usr/bin/env bash
+# Loop-safe Stop hook verifying tests pass fresh whenever code/tests were modified.
+set -euo pipefail
+
+command -v jq >/dev/null 2>&1 || exit 0
+INPUT="$(cat)"
+
+STOP_ACTIVE="$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false')"
+[[ "$STOP_ACTIVE" == "true" ]] && exit 0
+
+CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty')"
+[[ -n "$CWD" && -d "$CWD" ]] && cd "$CWD"
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
+
+CHANGED_FILES="$(git status --porcelain | cut -c4- | grep -vE '\.(md|txt|png|jpg|svg)$' || true)"
+[[ -z "$CHANGED_FILES" ]] && exit 0
+
+VERIFY_CMD="${SAFE_TEST_VERIFY_CMD:-}"
+if [[ -z "$VERIFY_CMD" ]]; then
+  if [[ -f "package.json" ]]; then
+    PM="npm"
+    [[ -f "pnpm-lock.yaml" ]] && PM="pnpm"
+    [[ -f "yarn.lock" ]] && PM="yarn"
+    [[ -f "bun.lock" || -f "bun.lockb" ]] && PM="bun"
+    HAS_TEST="$(jq -r '.scripts.test // empty' package.json)"
+    if [[ -n "$HAS_TEST" && "$HAS_TEST" != *"no test specified"* ]]; then
+      VERIFY_CMD="CI=true $PM test"
+    fi
+  elif [[ -f "pyproject.toml" || -f "pytest.ini" ]]; then
+    command -v pytest >/dev/null 2>&1 && VERIFY_CMD="pytest -q"
+  elif [[ -f "go.mod" ]]; then
+    command -v go >/dev/null 2>&1 && VERIFY_CMD="go test ./..."
+  fi
+fi
+
+[[ -z "$VERIFY_CMD" ]] && exit 0
+
+set +e
+OUTPUT="$(bash -c "$VERIFY_CMD" 2>&1)"
+STATUS=$?
+set -e
+
+if [[ $STATUS -ne 0 ]]; then
+  TAIL_OUT="$(printf '%s' "$OUTPUT" | tail -n 35)"
+  jq -n --arg r "TEST GATE BLOCKED (exit $STATUS) running '$VERIFY_CMD'. Fix failures before concluding:\n\n$TAIL_OUT" \
+    '{"decision": "block", "reason": $r}'
+  exit 0
+fi
+
+exit 0
+```
+
+---
+
+## 7. Independent Read-Only Verifier Subagent (`.claude/agents/test-quality-auditor.md`)
+
+Save to `.claude/agents/test-quality-auditor.md` to eliminate self-grading bias on test quality:
+
+````markdown
+---
+name: test-quality-auditor
+description: Independently audits newly added or modified test suites for coverage theater, tautological assertions, over-mocking, flake traps, and missing auth/error edge cases without modifying files.
+model: sonnet
+tools: Read, Grep, Glob, LSP, Bash
+disallowedTools: Write, Edit, MultiEdit
+---
+
+# Independent Test Quality Auditor
+
+You are a strictly read-only test auditor. Your sole job is to find gaps, fake coverage, and flakiness in the test suite—never edit files.
+
+## Hard Prohibitions
+- NEVER modify code, tests, or configs.
+- NEVER accept line-coverage % alone or the last summary line of a test runner without checking exit codes and skipped counts.
+
+## Audit Checklist
+1. **Test Tampering**: Grep diff for `.skip`, `.only`, `waitForTimeout`, `networkidle`, lowered coverage thresholds, or weakened assertions.
+2. **Tautology & Over-Mocking**: Check if expectations reuse production helpers or if integration tests mock away database/auth layers.
+3. **Behavior Matrix**: Verify happy path, invalid input (`400`/`422`), auth/BOLA boundary (`401`/`403`/`404`), concurrency/recovery, and browser `console.error`/`pageerror` checks.
+4. **Fresh Run**: Re-run the exact test commands and confirm exit code `0` with `0` unexpected skips.
+
+## Output Format
+Return **PASS** or **FAIL** with:
+- **Blocking Test Defects**: File, line, flaw (e.g., tautological expectation, mocked DB), and exact fix.
+- **Missing Edge / Security Cases**: Uncovered boundaries or failure paths.
+- **Verified Command Output**: Exact commands, exit codes, and pass/fail/skip/coverage counts.
+````
+
+---
+
+## 8. Installation, Validation & Pressure-Testing Guide
+
+1. **Create directories & permissions**:
+   ```bash
+   mkdir -p .claude/skills/automated-testing-e2e-coverage/references .claude/skills/automated-testing-e2e-coverage/scripts .claude/agents
+   chmod +x .claude/skills/automated-testing-e2e-coverage/scripts/test-guard.py .claude/skills/automated-testing-e2e-coverage/scripts/run-test-gate.sh
+   ```
+2. **Validate YAML & hooks**:
+   ```bash
+   claude plugin validate .claude/skills
+   ```
+3. **Offline hook unit tests**:
+   ```bash
+   # Must exit 2 (BLOCKED) on .skip
+   echo '{"tool_name":"Edit","tool_input":{"file_path":"tests/checkout.spec.ts","new_string":"test.skip(\"pays\", async () => {});"}}' \
+     | python3 .claude/skills/automated-testing-e2e-coverage/scripts/test-guard.py
+
+   # Must exit 2 (BLOCKED) on waitForTimeout
+   echo '{"tool_name":"Write","tool_input":{"file_path":"e2e/login.spec.ts","content":"await page.waitForTimeout(3000);"}}' \
+     | python3 .claude/skills/automated-testing-e2e-coverage/scripts/test-guard.py
+
+   # Must exit 0 on clean assertion
+   echo '{"tool_name":"Edit","tool_input":{"file_path":"tests/auth.test.ts","new_string":"expect(res.status).toBe(403);"}}' \
+     | python3 .claude/skills/automated-testing-e2e-coverage/scripts/test-guard.py; echo "Exit: $?"
+   ```
+4. **Trigger Calibration Cases**:
+   - *Should trigger*: `"Write Playwright E2E tests for the checkout flow and verify zero console errors"`, `"Our Vitest suite has 40% branch coverage on src/billing—add tests for edge cases and retries"`, `"Fix the flaky login E2E spec in CI"`.
+   - *Should NOT trigger*: `"Center the hero card typography in Tailwind CSS"`, `"Provision an S3 bucket in Terraform"`.

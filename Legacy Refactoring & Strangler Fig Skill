@@ -1,0 +1,541 @@
+# Production-Ready Legacy Refactoring & Strangler Fig Skill for Claude Code: Architecture and Complete Skill Package
+
+This guide establishes the engineering architecture for—and delivers the complete, copy-paste-ready package for—`legacy-refactoring-strangler-fig`, a production-grade refactoring and migration skill for **Claude Code**, **Claude.ai**, **Cursor**, and **OpenAI Codex**. It prevents destructive "big-bang rewrites," enforces **Michael Feathers' characterization tests and dependency-breaking seams**, implements **Martin Fowler's Strangler Fig** and **Branch by Abstraction** patterns with **shadow-read parity verification**, governs zero-downtime monolith database extraction, and backs advisory rules with fail-closed `PreToolUse` / `Stop` hooks and an independent read-only `parity-and-seam-auditor` subagent.
+
+---
+
+## 1. Why AI Agents Break Legacy Systems (2025–2026 Failure Modes)
+
+Untested monoliths and legacy modules fail catastrophically under naive "clean up and modernize this code" prompts because coding agents optimize for clean local syntax rather than system-wide runtime contracts:
+
+| Legacy Modernization Failure Mode | How AI Agents Trigger Production Outages | Deterministic Guardrail & Skill Rule |
+| :--- | :--- | :--- |
+| **Big-Bang Rewrite Trap** | Agent rewrites a 1,500-line legacy service from scratch in one PR, silently dropping undocumented edge cases, rounding rules, and error payloads. | Ban full rewrites; enforce **incremental Strangler Fig interception** or **Sprout/Wrap seams** behind a kill-switch flag. |
+| **Hyrum's Law Violations ("Fixing" Quirks Mid-Refactor)** | Agent spots a weird null return, key ordering, or date format in legacy code and "fixes" it during structural cleanup—breaking downstream callers or mobile clients that depended on that exact quirk. | Enforce strict separation: **Structural Refactor / Strangler PRs must preserve 100% existing observable behavior** (even quirks). Bug fixes ship only in separate, explicitly approved PRs. |
+| **Static-Grep Blind Spots (Dynamic Dispatch)** | Agent deletes a "dead" function, table, or route because `Grep` showed 0 callers—missing reflection, webhook callbacks, cron jobs, external integrations, or SQL views/triggers. | Require runtime telemetry/access-log verification (`0` invocations across a soak window) + explicit deprecation markers before removing legacy endpoints, exports, or tables. |
+| **Unpinned Untested Behavior** | Agent edits legacy branches before writing characterization tests, then writes tests matching its *new* buggy behavior instead of original production behavior. | Require **Characterization Tests written and passing on unmodified code first**, locking exact inputs, outputs, side effects, and error codes. |
+| **Split-Brain Monolith Database Cutover** | Agent extracts a service and switches reads/writes abruptly without dual-sync, breaking cross-table JOINs, foreign keys, and historical reporting. | Enforce **Expand -> CDC/Outbox Sync -> Parity Checksum -> Canary Read Switch -> Dual-Write/Flip -> Deferred Contract** choreography. |
+| **Mixed Refactor + Behavior Diffs** | Mixing cleanup/file moves with logic changes makes `git bisect` useless and prevents one-command rollback. | Separate **Pure Mechanical Moves/Renames**, **Characterization Safety Net**, and **Strangler Parity Cutover** into distinct atomic commits/PRs. |
+
+---
+
+## 2. The Six-Phase Strangler Fig & Modernization State Machine
+
+| Phase | Core Objective | Exit Gate Required Before Advancing |
+| :--- | :--- | :--- |
+| **Phase 1: Blast-Radius & Telemetry Discovery** | Map callers (LSP/Grep + dynamic routes, queues, cron, DB views/triggers) and classify module risk. | Written Caller & Side-Effect Inventory + explicit Rollback Switch defined. |
+| **Phase 2: Characterization Safety Net** | Pin exact *current* behavior (inputs, outputs, quirks, side effects) on **unmodified** code. | All characterization tests pass (`exit 0`) against untouched legacy code. |
+| **Phase 3: Seam / Interception Layer** | Insert an API Gateway route, BFF proxy, or in-process **Branch by Abstraction** interface (`LegacyImpl` vs `NewImpl`) gated behind a default-OFF flag. | Legacy path still handles 100% of production behavior cleanly through the seam. |
+| **Phase 4: Shadow-Read Parity (Scientist Pattern)** | Run `LegacyImpl` (authoritative return value) and `NewImpl` (async/shadow candidate), normalize timestamps/IDs, and diff every field & side-effect intent. | `0` unexplained parity mismatches across representative production/replay inputs. |
+| **Phase 5: Canary Traffic & Data Cutover** | Shift traffic gradually (`1% -> 10% -> 50% -> 100%`) with instant feature-flag rollback; sync extracted DBs via Outbox/CDC with row checksums. | Target SLOs + zero parity alerts across full bake window. |
+| **Phase 6: Soak & Safe Decommissioning** | Keep legacy path dark/dormant behind kill switch through soak window, confirm zero runtime hits, then delete legacy code in an isolated cleanup PR. | Telemetry confirms `0` invocations + user sign-off on deletion PR. |
+
+---
+
+## 3. Recommended `.claude/` Directory Layout
+
+Commit these files to your project root so refactoring and migration sessions remain strictly bounded and verifiable:
+
+| File Path | Role in Architecture | Load Timing / Execution |
+| :--- | :--- | :--- |
+| `.claude/skills/legacy-refactoring-strangler-fig/SKILL.md` | Core skill router: hard bans, 6-phase Strangler Fig workflow, characterization rules, and parity deliverable contract. | Metadata at startup; full body (`<350` lines) on refactoring/migration/legacy tasks. |
+| `.claude/skills/legacy-refactoring-strangler-fig/references/characterization-and-seams.md` | Golden Master approval tests, Sprout Method/Class, Wrap Method, Extract Interface, Subclass-and-Override, peeling singletons. | Read on demand when working inside tightly coupled or untested legacy modules. |
+| `.claude/skills/legacy-refactoring-strangler-fig/references/strangler-fig-and-shadow-parity.md` | Edge/BFF routing, Branch by Abstraction, Scientist shadow-diffing with PII redaction, progressive rollout & kill switch. | Read on demand when extracting services, replacing subsystems, or running parity diffs. |
+| `.claude/skills/legacy-refactoring-strangler-fig/references/monolith-database-decoupling.md` | Breaking cross-domain JOINs/FKs, Shared-DB-to-API extraction, Transactional Outbox & Debezium CDC, checksum reconciliation. | Read on demand when splitting schemas, extracting tables, or migrating monolith databases. |
+| `.claude/skills/legacy-refactoring-strangler-fig/scripts/refactor-guard.py` | Fail-closed `PreToolUse` hook blocking legacy test-expectation tampering, premature table/route deletion, `DROP TABLE`, and `--no-verify`. | Deterministic before `Bash`, `Write`, `Edit`, `MultiEdit` calls. |
+| `.claude/skills/legacy-refactoring-strangler-fig/scripts/verify-characterization-gate.sh` | Loop-safe `Stop` hook executing characterization, unit/contract, and build checks fresh after edits. | Deterministic at end of turn (`stop_hook_active` guarded). |
+| `.claude/settings.json` | Wires `PreToolUse` (`onFailure: "block"`) and `Stop` hooks + `SAFE_REFACTOR_VERIFY_CMD`. | Active from turn 1 across all sessions. |
+| `.claude/agents/parity-and-seam-auditor.md` | Read-only subagent verifying behavior parity, dynamic-dispatch blind spots, and instant rollback readiness. | Invoked before finalizing any refactor or cutover PR. |
+
+---
+
+## 4. Complete Production-Ready `SKILL.md`
+
+Save the contents inside the outer code fence below to `.claude/skills/legacy-refactoring-strangler-fig/SKILL.md` (with `---` on line 1). *(If uploading to `claude.ai` or the Skills API, remove `when_to_use` and `argument-hint` to keep only the six open-standard frontmatter keys.)*
+
+````markdown
+---
+name: legacy-refactoring-strangler-fig
+description: Safely refactors, decomposes, and migrates legacy codebases, monoliths, and coupled databases using Michael Feathers' characterization tests, dependency-breaking seams, Branch by Abstraction, Strangler Fig routing, shadow-read parity verification, and zero-downtime CDC/outbox decoupling. Use when refactoring untested legacy modules, decomposing God classes, extracting microservices, migrating frameworks/APIs, or splitting monolith schemas. Do not use for greenfield feature creation or pure CSS visual polish.
+when_to_use: User asks to refactor legacy code, break up a monolith, migrate a module or framework, apply the Strangler Fig pattern, write characterization tests, introduce seams, run shadow traffic/parity checks, or decouple a shared database safely.
+argument-hint: "[phase: seam|characterize|strangle|parity|cutover|decommission] [target-module]"
+allowed-tools: Read, Grep, Glob, LSP, Bash(git status*), Bash(git diff*), Bash(git log*), Bash(npm test*), Bash(pnpm test*), Bash(pytest*), Bash(go test*)
+license: Apache-2.0
+compatibility: Designed for Claude Code v2.1+ with Git and project test runners. Portable to Claude.ai when Claude Code extension frontmatter fields are omitted.
+metadata:
+  version: "2.0.0"
+  standards_vintage: "2026-12"
+  domain: "legacy-refactoring-strangler-fig"
+  scope: "characterization-seams-strangler-fig-cdc"
+---
+
+# Legacy Refactoring & Strangler Fig Skill
+
+Modernize legacy systems incrementally through verified seams, pinned characterization behavior, and shadow parity—never through big-bang rewrites or silent behavior drift.
+
+## 1. Non-Negotiable Core Invariants (Always Enforce)
+
+1. **Pin Behavior Before Touching Legacy Code**:
+   - NEVER modify logic in an untested legacy module before writing **characterization tests** that pass (`exit 0`) against the **unmodified** code.
+   - Characterization tests MUST assert exact current outputs, rounding, null behavior, and error codes—even legacy quirks (Hyrum's Law).
+2. **No Mixed Behavior + Refactor Commits**:
+   - NEVER combine structural refactoring / Strangler extraction with "fixing" unrelated legacy bugs in the same PR. Document discovered bugs separately and ask before changing behavior.
+   - NEVER alter existing characterization test expectations to make a refactored implementation pass.
+3. **Never Perform Big-Bang Rewrites or Premature Deletions**:
+   - NEVER delete legacy endpoints, exported functions, cron handlers, or database tables in the same PR that introduces their replacement.
+   - NEVER delete "unreferenced" legacy symbols detected only via static grep until dynamic callers (reflection, queues, webhooks, views, external clients) and runtime telemetry soak checks confirm zero traffic.
+4. **Always Maintain a One-Step Kill Switch & Parity Proof**:
+   - Every Strangler Fig / Branch-by-Abstraction cutover MUST route through a default-OFF feature flag or reversible routing rule, validated by shadow-read parity (`0` unexplained mismatches) before shifting live traffic.
+   - NEVER run destructive database commands (`DROP TABLE`, `TRUNCATE`, `prisma migrate reset`, `git reset --hard`, `git push --force`) or commit with `--no-verify`.
+
+---
+
+## 2. Progressive Disclosure: Read Matching Reference First
+
+Load **only** the relevant one-level-deep reference file from `${CLAUDE_SKILL_DIR}/references/` before designing or editing seams:
+
+| Refactoring / Migration Scope | Reference File to Read |
+| :--- | :--- |
+| Characterization tests, Golden Masters, Sprout/Wrap patterns, dependency-breaking seams | `${CLAUDE_SKILL_DIR}/references/characterization-and-seams.md` |
+| Strangler Fig edge/BFF routing, Branch by Abstraction, Scientist shadow-read parity, canary cutover | `${CLAUDE_SKILL_DIR}/references/strangler-fig-and-shadow-parity.md` |
+| Splitting cross-domain JOINs/FKs, Transactional Outbox, Debezium CDC sync, row checksums | `${CLAUDE_SKILL_DIR}/references/monolith-database-decoupling.md` |
+
+---
+
+## 3. Six-Step Strangler Fig Execution Workflow
+
+### Step 1: Call-Graph, Dynamic Dispatch & Boundary Audit
+1. Map all direct and transitive callers using **LSP find-references** + **Grep** across routes, CLI scripts, background jobs, queue consumers, webhooks, templates, and dynamic string/reflection registries.
+2. Identify shared mutable state (singletons, global caches, `process.env` reads, ORM hooks, DB triggers/views) and external side effects (emails, payments, webhooks).
+3. Publish a concise **Extraction & Rollback Plan** (Scope, Seam Location, Kill-Switch Flag, What Stays Untouched) before editing code.
+
+### Step 2: Build the Characterization Safety Net (Untouched Code)
+1. Write deterministic characterization tests targeting the seam boundary (freeze clocks, timezones, locales, and random seeds; stub only external network/payment gateways).
+2. Capture exact literal responses, status codes, thrown exception types, and database mutations—never `toBeDefined()` or weak truthy checks.
+3. Run the characterization suite on **unmodified** code and verify `100%` pass (`exit 0`). If a test fails, fix your understanding of the legacy code—do not change the production code yet.
+
+### Step 3: Introduce Dependency-Breaking Seams or Strangler Intercept
+Choose the least invasive structural pattern:
+- **In-Process Module / God Function**: Use **Sprout Method/Class** (write pure tested logic in a new module, invoke from 1 line in legacy code), **Wrap Method**, or **Branch by Abstraction** (extract an interface over `LegacyAdapter` and `NewAdapter`).
+- **Subsystem / Endpoint Extraction**: Place an API Gateway / BFF / Router intercept in front of the legacy endpoint so traffic routes cleanly via config or feature flag without changing client URLs.
+- **Tightly Coupled Global Dependencies**: Add an optional parameter defaulting to the concrete legacy singleton (`constructor(clock = SystemClock, repo = legacyRepo)`) so existing callers stay untouched.
+
+### Step 4: Shadow-Read Parity & Side-Effect Isolation
+1. Implement the candidate `NewImpl` behind the seam with the routing flag defaulted to legacy (`false` / `legacy`).
+2. For read paths or pure computations, add a **Shadow Comparison Harness**: invoke `LegacyImpl` (always returned to the caller) and `NewImpl` (non-blocking, timeout-bounded, error-isolated), strip nondeterministic fields (`requestId`, timestamps), and log redacted field-level diffs.
+3. For write paths, **never double-execute external side effects** (charges, emails, webhooks) in shadow mode—compare serialized command/outbox payloads instead.
+
+### Step 5: Progressive Cutover & Monolith DB Decoupling
+1. Verify `0` unexplained parity diffs across unit/replay fixtures and shadow logs before enabling canary traffic (`1% -> 10% -> 50% -> 100%`).
+2. When splitting database ownership, read `references/monolith-database-decoupling.md` and follow **Expand -> CDC/Outbox Sync -> Checksum Verification -> Read Switch -> Write Ownership Flip -> Deferred Drop** across separate deploys.
+3. Keep the legacy branch intact and flag-switchable until the configured soak period completes cleanly.
+
+### Step 6: Fresh Verification, Independent Audit & Parity Report
+Re-run characterization, integration, contract, and build checks fresh after the final edit. For medium/large refactors, invoke `.claude/agents/parity-and-seam-auditor.md`. Conclude with this report:
+
+| Report Section | Required Evidence |
+| :--- | :--- |
+| **Seam & Scope Summary** | Exact seam/flag introduced, files touched, and confirmation of zero unapproved behavioral edits |
+| **Characterization Baseline** | Characterization test files, scenarios pinned, and pass status before & after refactor |
+| **Parity & Side-Effect Safety** | Shadow diff coverage, side-effect isolation proof, and dynamic-caller checks |
+| **Fresh Verification Verdicts** | Exact commands run after final edit, exit codes, and full pass/fail/skip counts |
+| **Kill Switch & Decommission Plan** | Exact flag/revert command for instant rollback + soak criteria before deleting legacy code |
+
+---
+
+## 4. Anti-Patterns Quick Reference
+
+| Refactoring Anti-Pattern | Failure Mode | Mandatory Rule |
+| :--- | :--- | :--- |
+| Editing legacy code before writing characterization tests | Silent behavior drift masked by post-hoc tests | Pin untouched behavior first; run tests green before editing |
+| "Cleaning up" undocumented edge cases mid-refactor | Breaks downstream consumers relying on quirks (Hyrum's Law) | Keep behavior identical; fix quirks in a separate approved PR |
+| Deleting legacy code in the cutover PR | No instant rollback if production hits an edge case | Cut over behind a flag; delete legacy code only after soak verification |
+| Calling real payment/email APIs in shadow mode | Customers double-charged or double-emailed during shadow testing | Assert generated outbox/command DTOs instead of executing external I/O |
+| Cross-service SQL `JOIN` during extraction | Re-couples service databases and breaks transaction isolation | Expose read APIs or replicate read projections via CDC / Outbox |
+````
+
+---
+
+## 5. One-Level-Deep `references/` Playbooks
+
+Save these three files inside `.claude/skills/legacy-refactoring-strangler-fig/references/`.
+
+### File A: `references/characterization-and-seams.md`
+
+````markdown
+# Characterization Testing & Dependency-Breaking Seams Playbook
+
+## Table of Contents
+1. Five-Step Characterization Testing Protocol
+2. Golden Master / Approval Testing for Monolithic Outputs
+3. Michael Feathers' Dependency-Breaking Seam Catalog
+4. Peeling Singletons, Clocks & Static Helpers Safely
+
+---
+
+## 1. Five-Step Characterization Testing Protocol
+1. **Locate the Change Seam**: Identify the smallest stable public entrypoint (HTTP route, exported service method, queue handler) enclosing the code you must change.
+2. **Lock Determinism**: Freeze system clocks (`vi.setSystemTime`, `freezegun`), timezone (`TZ=UTC`), locale, and PRNG seeds; intercept only external I/O boundaries.
+3. **Record Ground Truth on Untouched Code**: Feed representative, boundary, null/empty, and malformed inputs; assert **exact** returned values, exception types/messages, and emitted DB/event payloads.
+4. **Verify 100% Green Before Refactoring**: Confirm every characterization test passes before touching production code.
+5. **Keep Characterization Expectations Frozen**: During refactoring, characterization tests act as a fixed oracle—if one fails, your refactor introduced behavior drift.
+
+## 2. Golden Master / Approval Testing for Monolithic Outputs
+When a legacy module generates large nested JSON, HTML invoices, CSV exports, or tax breakdowns:
+- Run a deterministic matrix of `20–100` representative legacy inputs against the **unmodified** implementation and save normalized snapshots (scrubbing volatile UUIDs/timestamps into deterministic tokens).
+- Diff every refactored run against the Golden Master—zero diff is mandatory before shipping.
+
+## 3. Michael Feathers' Dependency-Breaking Seam Catalog
+- **Sprout Method / Sprout Class**: Write new functionality in a clean, unit-tested module and invoke it via one minimal call from the legacy method—never rewrite the surrounding monolith block.
+- **Wrap Method**: Rename legacy `processOrder()` to `processOrderCore()` (private) and create a new `processOrder()` preserving the exact signature while executing pre/post behavior around it.
+- **Parameterize Constructor / Method**: Convert hard-wired dependencies (`new StripeClient()`, `Date.now()`, `db`) into trailing optional parameters with existing defaults (`(input, deps = defaultDeps)`) so all existing callers remain 100% compatible.
+- **Extract Interface (Branch by Abstraction)**: Define a minimal TypeScript/Go/Java/Python protocol matching the legacy contract, wrap the legacy module in `LegacyProvider`, build `ModernProvider`, and route via a factory flag.
+
+## 4. Peeling Singletons, Clocks & Static Helpers Safely
+- Move non-testable global side effects (reading `process.env`, instantiating pools, `Math.random()`) to the outermost edge ("Extract and Override Call" or "Supersede Instance Variable" in tests only) so core business logic becomes pure and fast to characterize without rewriting callers.
+````
+
+### File B: `references/strangler-fig-and-shadow-parity.md`
+
+````markdown
+# Strangler Fig Routing, Shadow Parity & Cutover Playbook
+
+## Table of Contents
+1. Edge & In-Process Strangler Fig Routing
+2. Scientist-Pattern Shadow-Read Parity Harness
+3. Handling Nondeterminism, Timeouts & PII in Parity Diffs
+4. Progressive Traffic Shift & Instant Kill Switch
+
+---
+
+## 1. Edge & In-Process Strangler Fig Routing
+- **API Gateway / Reverse Proxy Strangler**: Route legacy URLs (`/api/v1/orders/*`) to the monolith by default; peel off individual paths (`/api/v1/orders/:id/summary`) at the proxy/BFF layer to the new module without breaking client routes.
+- **In-Process Branch by Abstraction**: Keep a single thin router interface calling `legacyImpl` when `flags.useModernBilling === false` and `modernImpl` when `true`. Default the flag to `false` in production until parity passes.
+
+## 2. Scientist-Pattern Shadow-Read Parity Harness
+For read paths or idempotent calculations, compare live outputs safely without exposing users to candidate failures:
+```ts
+export async function runWithShadowParity<T>(
+  name: string,
+  legacyFn: () => Promise<T>,
+  candidateFn: () => Promise<T>,
+  normalize: (val: T) => unknown,
+  enableShadow: boolean,
+): Promise<T> {
+  const legacyResult = await legacyFn();
+  if (!enableShadow) return legacyResult;
+
+  // Non-blocking or timeout-bounded shadow execution; errors never fail caller
+  Promise.race([
+    candidateFn(),
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error("shadow_timeout")), 500)),
+  ])
+    .then((candResult) => {
+      const a = JSON.stringify(normalize(legacyResult));
+      const b = JSON.stringify(normalize(candResult));
+      if (a !== b) {
+        console.warn(JSON.stringify({ event: "strangler_parity_mismatch", name }));
+      }
+    })
+    .catch((err) => {
+      console.warn(JSON.stringify({ event: "strangler_shadow_error", name, error: String(err) }));
+    });
+
+  return legacyResult;
+}
+```
+*(For strict sync verification in test/replay suites, `await` both and assert deep equality directly.)*
+
+## 3. Handling Nondeterminism, Timeouts & PII in Parity Diffs
+- Always apply a `normalize()` projection stripping ephemeral fields (`generatedAt`, `requestId`, unordered array order via deterministic sort) so false-positive noise does not hide real logic mismatches.
+- **Never log raw PII, tokens, or payment fields** in parity mismatch logs—log only field paths, types, and redacted hashes (`diff_paths: ["totals.taxMinor"]`).
+- **Never shadow-run non-idempotent side effects** (charging cards, sending OTPs/emails, mutating balances) directly against live providers; wrap side effects in a dry-run/outbox builder and compare the emitted command intents instead.
+
+## 4. Progressive Traffic Shift & Instant Kill Switch
+1. Shift reads/writes via deterministic percentage or internal-user allowlist: `Internal/Dogfood -> 1% -> 10% -> 50% -> 100%`.
+2. Monitor error rate, `p99` latency, and parity mismatch counters at every step.
+3. If any regression occurs, flip the feature flag back to `legacy` (instant `<5s` rollback without redeploying) before investigating.
+4. Keep the legacy code path dormant for a full soak cycle (`>= 7–14 days` or defined business cycle) before deleting it in a dedicated cleanup PR.
+````
+
+### File C: `references/monolith-database-decoupling.md`
+
+````markdown
+# Monolith Database Decoupling & CDC Migration Playbook
+
+## Table of Contents
+1. Breaking Cross-Domain JOINs and Foreign Keys Safely
+2. Six-Step Zero-Downtime Database Extraction Choreography
+3. Dual-Sync via Transactional Outbox & Debezium CDC
+4. Continuous Checksum Reconciliation & Safe Table Retirement
+
+---
+
+## 1. Breaking Cross-Domain JOINs and Foreign Keys Safely
+- Audit every SQL query, ORM relation (`include`/`populate`), view, trigger, and reporting query touching tables across the target module boundary.
+- Replace cross-domain `JOIN`s in application queries with **two-step API/batch lookups** (or a read-only local projection synced asynchronously) *before* moving the table to a new schema or database.
+- Drop cross-boundary `FOREIGN KEY` constraints carefully after application-level integrity checks and compensating cleanup jobs are in place.
+
+## 2. Six-Step Zero-Downtime Database Extraction Choreography
+1. **Expand**: Provision the target table/schema in the new service with `app_owner` / `app_runtime` role isolation.
+2. **Backfill + Live Sync**: Backfill historical rows in throttled keyset batches (`LIMIT 5000 ORDER BY id`) while streaming live mutations via CDC or Transactional Outbox.
+3. **Reconcile (Parity Proof)**: Run automated count + column-hash checksums comparing legacy vs target tables until `0` drift.
+4. **Shadow Reads -> Canary Reads**: Read from target schema in shadow parity mode, then shift live reads progressively.
+5. **Switch Single Writer + Reverse Sync**: Cut over writes to the new owner (syncing back to the legacy table briefly via outbox/CDC if instant rollback is needed).
+6. **Contract (Separate Release)**: Revoke writes (`REVOKE INSERT, UPDATE, DELETE`) on the legacy table, monitor `pg_stat_user_tables` / query logs for `0` reads across a soak period, take a snapshot, and drop in an isolated PR.
+
+## 3. Dual-Sync via Transactional Outbox & Debezium CDC
+- **Avoid naive application dual-writes** (`await legacyDb.save(); await newDb.save();`)—a crash between the two commits causes silent data divergence.
+- **Transactional Outbox**: Write the domain mutation AND an `outbox_events` row inside **one ACID transaction** on the authoritative DB; let a worker/CDC connector publish idempotently (`ON CONFLICT (event_id) DO NOTHING`) to the target store.
+- **CDC (Debezium)**: Stream PostgreSQL WAL logical replication events with idempotent upserts keyed by `(primary_key, source_lsn/updated_at)` so out-of-order replays never overwrite newer state with stale snapshots.
+
+## 4. Continuous Checksum Reconciliation & Safe Table Retirement
+- Compare rolling time-window counts and deterministic MD5/SHA256 row digests (`string_agg(id || ':' || updated_at, ',' ORDER BY id)`) between source and target.
+- Before deleting any legacy table, confirm `0` read/write hits in `pg_stat_user_tables` and query audit logs across at least one full billing/reporting cycle.
+````
+
+---
+
+## 6. Deterministic Guardrail Layer (`.claude/settings.json` + Scripts)
+
+### File 1: `.claude/settings.json`
+
+```json
+{
+  "env": {
+    "SAFE_REFACTOR_VERIFY_CMD": ""
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/skills/legacy-refactoring-strangler-fig/scripts/refactor-guard.py\"",
+            "timeout": 5,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/skills/legacy-refactoring-strangler-fig/scripts/verify-characterization-gate.sh\"",
+            "timeout": 180
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+### File 2: `.claude/skills/legacy-refactoring-strangler-fig/scripts/refactor-guard.py`
+
+```python
+#!/usr/bin/env python3
+"""Fail-closed PreToolUse guardrail protecting legacy characterization tests, schemas, and git history."""
+
+import json
+import re
+import sys
+
+CHAR_TEST_RE = re.compile(r"(characterization|golden[-_]?master|parity).*\.(test|spec|py|go|rs)", re.IGNORECASE)
+MIGRATION_PATH_RE = re.compile(r"(^|/)(prisma/migrations|migrations|db/migrate)/", re.IGNORECASE)
+
+DANGEROUS_BASH = [
+    (r"\b(DROP\s+(TABLE|DATABASE|SCHEMA)|TRUNCATE\s+TABLE)\b", "Destructive SQL (DROP/TRUNCATE) is blocked during refactoring. Retire tables in a separate post-soak PR."),
+    (r"(prisma\s+migrate\s+reset|prisma\s+db\s+push.*--force-reset|drizzle-kit\s+drop)", "Destructive ORM reset command is blocked."),
+    (r"git\s+(reset\s+--hard|push\s+.*(--force|-f\b)|commit\s+.*(--no-verify|-n)\b)", "Destructive Git history/hook-bypass command is blocked."),
+]
+
+TEST_TAMPER_RE = re.compile(r"(\.(skip|only)\s*\(|@pytest\.mark\.skip|@unittest\.skip|#\[ignore\])")
+
+
+def block(reason: str) -> None:
+    sys.stderr.write(f"[refactor-guard BLOCKED] {reason}\n")
+    sys.exit(2)
+
+
+def main() -> None:
+    try:
+        payload = json.load(sys.stdin)
+    except Exception as exc:
+        block(f"Invalid hook JSON payload ({exc}); failing closed.")
+
+    tool = payload.get("tool_name", "")
+    tool_input = payload.get("tool_input") or {}
+
+    if tool == "Bash":
+        cmd = str(tool_input.get("command", ""))
+        for pat, msg in DANGEROUS_BASH:
+            if re.search(pat, cmd, re.IGNORECASE):
+                block(msg)
+        sys.exit(0)
+
+    if tool in ("Write", "Edit", "MultiEdit"):
+        file_path = str(tool_input.get("file_path", "")).replace("\\", "/")
+        parts = [
+            str(tool_input.get("content", "") or ""),
+            str(tool_input.get("new_string", "") or ""),
+        ]
+        for edit in tool_input.get("edits") or []:
+            if isinstance(edit, dict):
+                parts.append(str(edit.get("new_string", "") or ""))
+        new_text = "\n".join(parts)
+
+        if "/.claude/skills/legacy-refactoring-strangler-fig/scripts/" in file_path or file_path.endswith(".claude/settings.json"):
+            block("Agents cannot modify refactoring guardrail scripts or .claude/settings.json.")
+
+        if re.search(r"(^|/)\.env($|\.(?!example$|sample$))", file_path, re.IGNORECASE):
+            block("Editing secret .env files is blocked during refactoring.")
+
+        if TEST_TAMPER_RE.search(new_text):
+            block("Skipping or disabling characterization/regression tests (.skip/.only) is forbidden.")
+
+        if CHAR_TEST_RE.search(file_path) and tool in ("Edit", "MultiEdit"):
+            # Allow adding new test cases, block weakening/deleting assertions silently via Edit
+            old_str = str(tool_input.get("old_string", "") or "")
+            if "expect(" in old_str or "assert" in old_str:
+                block("Modifying existing characterization assertions is blocked during refactoring—pin original behavior or confirm intentional spec change with the user.")
+
+        if MIGRATION_PATH_RE.search(file_path) and re.search(r"\bDROP\s+(TABLE|COLUMN)\b", new_text, re.IGNORECASE):
+            block("Bundling destructive DROP TABLE/COLUMN inside refactoring migrations is blocked. Ship Contract drops in a separate post-soak release.")
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        block(f"Unexpected hook error ({exc}); failing closed.")
+```
+
+### File 3: `.claude/skills/legacy-refactoring-strangler-fig/scripts/verify-characterization-gate.sh`
+
+```bash
+#!/usr/bin/env bash
+# Loop-safe Stop hook ensuring characterization/regression suites and builds pass after refactoring.
+set -euo pipefail
+
+command -v jq >/dev/null 2>&1 || exit 0
+INPUT="$(cat)"
+
+STOP_ACTIVE="$(printf '%s' "$INPUT" | jq -r '.stop_hook_active // false')"
+[[ "$STOP_ACTIVE" == "true" ]] && exit 0
+
+CWD="$(printf '%s' "$INPUT" | jq -r '.cwd // empty')"
+[[ -n "$CWD" && -d "$CWD" ]] && cd "$CWD"
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0
+
+CHANGED_CODE="$(git status --porcelain | cut -c4- | grep -vE '\.(md|txt)$' || true)"
+[[ -z "$CHANGED_CODE" ]] && exit 0
+
+VERIFY_CMD="${SAFE_REFACTOR_VERIFY_CMD:-}"
+if [[ -z "$VERIFY_CMD" ]]; then
+  if [[ -f "package.json" ]]; then
+    PM="npm"
+    [[ -f "pnpm-lock.yaml" ]] && PM="pnpm"
+    [[ -f "yarn.lock" ]] && PM="yarn"
+    HAS_TC="$(jq -r '.scripts.typecheck // empty' package.json)"
+    HAS_TEST="$(jq -r '.scripts.test // empty' package.json)"
+    PARTS=()
+    [[ -n "$HAS_TC" ]] && PARTS+=("$PM run typecheck")
+    if [[ -n "$HAS_TEST" && "$HAS_TEST" != *"no test specified"* ]]; then
+      PARTS+=("CI=true $PM test")
+    fi
+    [[ ${#PARTS[@]} -gt 0 ]] && VERIFY_CMD="$(IFS=' && '; echo "${PARTS[*]}")"
+  elif [[ -f "pyproject.toml" || -f "pytest.ini" ]]; then
+    command -v pytest >/dev/null 2>&1 && VERIFY_CMD="pytest -q"
+  elif [[ -f "go.mod" ]]; then
+    command -v go >/dev/null 2>&1 && VERIFY_CMD="go test ./..."
+  fi
+fi
+
+[[ -z "$VERIFY_CMD" ]] && exit 0
+
+set +e
+OUTPUT="$(bash -c "$VERIFY_CMD" 2>&1)"
+STATUS=$?
+set -e
+
+if [[ $STATUS -ne 0 ]]; then
+  TAIL_OUT="$(printf '%s' "$OUTPUT" | tail -n 35)"
+  jq -n --arg r "REFACTOR GATE BLOCKED (exit $STATUS) running '$VERIFY_CMD'. Fix behavior drift before concluding:\n\n$TAIL_OUT" \
+    '{"decision": "block", "reason": $r}'
+  exit 0
+fi
+
+exit 0
+```
+
+---
+
+## 7. Independent Read-Only Verifier Subagent (`.claude/agents/parity-and-seam-auditor.md`)
+
+Save to `.claude/agents/parity-and-seam-auditor.md`:
+
+````markdown
+---
+name: parity-and-seam-auditor
+description: Independently audits legacy refactoring and Strangler Fig diffs for behavior drift, broken dynamic callers, side-effect double execution, and missing rollback switches without modifying files.
+model: sonnet
+tools: Read, Grep, Glob, LSP, Bash
+disallowedTools: Write, Edit, MultiEdit
+---
+
+# Independent Legacy Parity & Seam Auditor
+
+You are a strictly read-only refactoring auditor. Never edit code, tests, or configs.
+
+## Audit Checks
+1. **Behavioral Parity**: Verify refactoring diffs preserve exact return shapes, null/empty defaults, status codes, rounding, and error contracts. Flag any undocumented "cleanup" that alters observable behavior.
+2. **Characterization Coverage**: Confirm existing characterization tests were not weakened or deleted, and cover touched branches.
+3. **Dynamic-Dispatch & DB Blind Spots**: Search for string/reflection dispatch, cron jobs, queue topics, DB views/triggers, or cross-domain JOINs referencing modified symbols.
+4. **Kill Switch & Rollback**: Confirm the new implementation sits behind a default-OFF flag/routing switch and legacy deletion is deferred to a post-soak PR.
+5. **Fresh CLI Verification**: Run `git diff --stat` and authoritative test/typecheck commands, verifying exit code `0`.
+
+## Output Format
+Return **PASS** or **FAIL** with:
+- **Blocking Parity / Breakage Risks**: File, line, behavior drift or unguarded deletion, and exact fix.
+- **Dynamic Caller / DB Warnings**: Any potential runtime callers or schema couplings to verify.
+- **Verified Checks**: Commands run, exit codes, and pass/fail counts.
+````
+
+---
+
+## 8. Installation, Validation & Pressure-Testing Guide
+
+1. **Create directories & permissions**:
+   ```bash
+   mkdir -p .claude/skills/legacy-refactoring-strangler-fig/references .claude/skills/legacy-refactoring-strangler-fig/scripts .claude/agents
+   chmod +x .claude/skills/legacy-refactoring-strangler-fig/scripts/refactor-guard.py .claude/skills/legacy-refactoring-strangler-fig/scripts/verify-characterization-gate.sh
+   ```
+2. **Validate YAML & hooks**:
+   ```bash
+   claude plugin validate .claude/skills
+   ```
+3. **Offline hook unit tests**:
+   ```bash
+   # Must exit 2 (BLOCKED) on modifying existing characterization expectation
+   echo '{"tool_name":"Edit","tool_input":{"file_path":"tests/billing.characterization.test.ts","old_string":"expect(total).toBe(1050);","new_string":"expect(total).toBe(1000);"}}' \
+     | python3 .claude/skills/legacy-refactoring-strangler-fig/scripts/refactor-guard.py
+
+   # Must exit 2 (BLOCKED) on DROP TABLE in migration
+   echo '{"tool_name":"Write","tool_input":{"file_path":"prisma/migrations/20261212_drop/migration.sql","content":"DROP TABLE legacy_orders;"}}' \
+     | python3 .claude/skills/legacy-refactoring-strangler-fig/scripts/refactor-guard.py
+
+   # Must exit 0 on adding a new characterization test file
+   echo '{"tool_name":"Write","tool_input":{"file_path":"tests/invoice.characterization.test.ts","content":"expect(calc(100)).toBe(118);"}}' \
+     | python3 .claude/skills/legacy-refactoring-strangler-fig/scripts/refactor-guard.py; echo "Exit: $?"
+   ```
+4. **Trigger Calibration Cases**:
+   - *Should trigger*: `"Refactor our 1,200-line LegacyBillingService into modular handlers without breaking existing invoices"`, `"Extract the orders module out of the monolith using Strangler Fig with shadow parity"`, `"Pin legacy tax calculation behavior before migrating from Moment.js to Temporal"`.
+   - *Should NOT trigger*: `"Add a new dark-mode toggle button to the settings page"`, `"Write a unit test for our brand-new standalone discount utility"`.

@@ -13,16 +13,12 @@ Instead of relying purely on advisory prompts that AI agents can overlook during
 | Skill File | Agent Skill Name | Coverage & Key Guardrails |
 | :--- | :--- | :--- |
 | [`Accessibility & UI Compliance Skill`](./Accessibility%20%26%20UI%20Compliance%20Skill) | `ui-accessibility-compliance` | WCAG 2.2 AA/AAA, WAI-ARIA 1.2/1.3 APG, APCA contrast, global legal compliance (EU EAA / EN 301 549, US ADA Title II/III, Section 508, India IS 17802 / GIGW 3.0 / SEBI), anti-dark-pattern rules (DSA, GDPR, CCPA/GPC, ROSCA, India CCPA), ESLint `jsx-a11y`, Biome, Stylelint, Storybook, `@axe-core/playwright`, and fail-closed PreToolUse/Stop hooks. |
+| [`Automated Testing & E2E Coverage Skill`](./Automated%20Testing%20%26%20E2E%20Coverage%20Skill) | `automated-testing-e2e-coverage` | Risk-weighted testing across Unit, Integration (Testcontainers / real routers), API Contracts (`oasdiff`), Mutation checks (`StrykerJS` / `mutmut`), and Playwright E2E (`getByRole`, `storageState`, `page.clock`, `console`/`pageerror`/`5xx` gate). Includes `test-guard.py`, `run-test-gate.sh`, and read-only `test-quality-auditor` subagent. |
 | [`Backend and Security Skill`](./Backend%20and%20Security%20Skill) | `backend-security-architecture` | OWASP API Top 10, NIST SP 800-63B-4, Argon2id, RFC 9700 OAuth 2.0/PKCE & CSRF, Razorpay & Stripe raw-body webhooks, immutable double-entry ledgers, PostgreSQL RLS + PgBouncer, zero-downtime Expand-Contract migrations, India DPDP Rules 2025 & RBI CoFT, plus a multi-phase audit stack (`cloudflare/security-audit-skill`, Gitleaks, Semgrep, Trivy, OWASP ZAP) and `backend-security-guard.py`. |
 | [`CI/CD & Infrastructure Guardrail Skill`](./CI/CD%20%26%20Infrastructure%20Guardrail%20Skill) | `cd-infra-guardrail` | Risk-tiered CI/CD, Terraform/OpenTofu, Kubernetes, Helm, Argo CD/Flux, and Cloud IAM guardrails. Includes tokenized `shell_guard.py` PreToolUse hook, `preflight_iac.py`, `audit_cd_pipeline.sh`, OPA `blast_radius.rego`, Kyverno `image-verify.yaml`, and SLO burn-rate rollback rules. |
+| [`Legacy Refactoring & Strangler Fig Skill`](./Legacy%20Refactoring%20%26%20Strangler%20Fig%20Skill) | `legacy-refactoring-strangler-fig` | Safe legacy modernization via Michael Feathers' characterization tests, Sprout/Wrap/Interface seams, Branch by Abstraction, Strangler Fig routing, Scientist shadow-read parity diffing, and Debezium CDC / Outbox DB decoupling. Includes `refactor-guard.py`, `verify-characterization-gate.sh`, and `parity-and-seam-auditor` subagent. |
+| [`Performance & Optimization Skill`](./Performance%20%26%20Optimization%20Skill) | `performance-optimization` | Profile-first tuning for Core Web Vitals (**LCP**, **INP**, **CLS**), JS bundle splitting, PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)`, composite/partial/covering `CONCURRENTLY` indexes, N+1 elimination, keyset pagination, tenant-safe Redis caching, and CPU/heap profiling. Includes `perf-guard.py`, `verify-perf-gate.sh`, and `performance-verifier` subagent. |
 | [`Zero-Breakage Skil`](./Zero-Breakage%20Skil) | `adding-features-safely` | 7-gate zero-regression feature integration protocol: blast-radius mapping, additive-only API/DB/UI design, characterization tests, live browser & adjacent-route sweeps, read-only `regression-auditor` subagent, `guard-destructive.sh` / `verify-before-stop.sh` hooks, and `.worktreeinclude` setup. |
-
-### Roadmap / Placeholder Skills
-
-These files are currently placeholders for upcoming skill modules:
-- [`Automated Testing & E2E Coverage Skill`](./Automated%20Testing%20%26%20E2E%20Coverage%20Skill) *(Planned)*
-- [`Legacy Refactoring & Strangler Fig Skill`](./Legacy%20Refactoring%20%26%20Strangler%20Fig%20Skill) *(Planned)*
-- [`Performance & Optimization Skill`](./Performance%20%26%20Optimization%20Skill) *(Planned)*
 
 ---
 
