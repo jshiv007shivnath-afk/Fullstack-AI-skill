@@ -1,0 +1,994 @@
+Production-Safe Backend Blueprint and Claude Code SKILL.md Guide
+A real-world application is not secure just because it has a clean UI or working endpoints; an app stays secure when its Backend, APIs, Login, Auth, Payments, and Database follow strict trust boundaries and database-enforced invariants across every layer. In this guide, you will get two direct components: first, a practical blueprint showing how all these systems work together in production applications and where the most dangerous bugs occur; second, a ready-to-paste Claude Code SKILL.md package (along with supporting references/ files, fail-closed security hooks, and an automated CI verification script) that you can directly place into your repository's .claude/skills/ folder.
+
+Understand an important architectural distinction upfront: writing prompt instructions alone in Claude Code is not enough because model guidance is probabilistic. In a production-grade setup, three layers work together—CLAUDE.md (short repository conventions loaded in every session), SKILL.md (a lean <500-line workflow loaded on demand that unlocks deep reference docs through progressive disclosure), and Deterministic Hooks (PreToolUse/PostToolUse scripts that block hardcoded secrets, .env reads, or unsafe SQL patterns without relying on the model's state). When building applications in India, two regulatory mandates directly impact backend design: RBI's Card-on-File Tokenisation (CoFT) framework (since October 1, 2022, no entity other than card issuers and card networks can store raw card data, excluding interim guest-settlement purge rules) and DPDP Rules, 2025 (whose core security safeguards, 1-year log retention, and 72-hour breach reporting duties are enforceable from May 13, 2027, under the notified phase-in schedule).
+
+How Backend, API, Auth, Payments, and Database Work Together in an App
+The fundamental rule of any secure application is simple: The client (browser or mobile app) is always untrusted. Any user can alter the request body amount, role, user_id, or X-Forwarded-For header via DevTools or a script. Therefore, a production backend operates not as a single trusted block, but across four distinct trust boundaries: Edge/Gateway Layer, API & Auth Layer, Async Payment/Worker Layer, and Authoritative Data Layer.
+In this architecture, every layer has its own responsibility and no layer can substitute another. The Edge/API Gateway terminates TLS on external traffic, enforces request payload caps and quotas, and runs standard token or schema validation—yet the gateway cannot know whether order_id=1002 truly belongs to the logged-in user or another customer. That object ownership and business rule verification happens inside application code and database policy.
+Similarly, when a user makes a payment, the backend operates along two independent paths: the browser callback exists solely to show an immediate "Processing / Thank You" UI to the user, whereas true order fulfilment and accounting ledger posting occur via signed server-to-server webhooks. Even if a mobile user closes the browser tab immediately after a UPI payment or experiences a network drop, a durable webhook inbox and an atomic PostgreSQL transaction ensure that customer funds are not stuck and orders are not fulfilled twice. Every request is assigned a unique Correlation ID (trace_id) linking every step from the Gateway to the API, queue worker, and append-only audit logs.
+
+Backend API Security: OWASP API Top 10 and Production Guardrails
+In modern APIs, the largest security incidents stem from Broken Authorization rather than SQL injection. OWASP API Security Top 10 (2023) provides an authoritative risk taxonomy based on real-world API incidents that should be enforced during every endpoint design and review.
+
+OWASP ID
+Risk Name
+Real-World Failure Example
+Primary Engineering Control
+Enforcement Layer
+API1:2023
+Broken Object Level Authorization (BOLA / IDOR)
+User accesses another customer's order by changing /orders/1001 to /orders/1002.
+Authenticated user_id/tenant_id ownership check on every DB query + PostgreSQL RLS + dual-account CI tests.
+App Data Layer + DB RLS
+API2:2023
+Broken Authentication
+Weak login/reset flows, unvalidated JWTs, or sending multiple login attempts in a single GraphQL batch.
+Standard OAuth 2.0/OIDC (RFC 9700), Argon2id, strict token checks, account-centric throttling.
+IdP + Gateway + Auth Service
+API3:2023
+Broken Object Property Level Authorization (BOPLA)
+Sending "role": "admin" in profile updates (mass assignment) or leaking hidden fields in responses.
+Explicit input and output allowlist schemas / DTOs; never pass raw req.body into an ORM.
+Request/Response Schema Layer
+API4:2023
+Unrestricted Resource Consumption
+Unbounded page sizes, huge uploads, or triggering thousands of paid OTP SMS messages via scripts.
+Gateway payload caps (413), mandatory max pagination, GraphQL depth limits, per-user/spend rate limits (429).
+Gateway + Runtime + Code
+API5:2023
+Broken Function Level Authorization (BFLA)
+Normal user calling POST /api/invites/new or /admin/\* instead of GET /api/invites/{id}.
+Deny-by-default RBAC/ABAC per HTTP method & route; isolate admin routes separately.
+Gateway Route Policy + Middleware
+API6:2023
+Unrestricted Access to Sensitive Business Flows
+Bots purchasing entire flash sale inventory or abusing referral/booking flows.
+Business-context velocity limits (e.g., 1 checkout/min/user), bot/device signals, step-up MFA/CAPTCHA.
+Product Logic + Bot Defense
+API7:2023
+Server-Side Request Forgery (SSRF)
+User-supplied webhook/import URL causing the server to fetch cloud internal metadata endpoints.
+Strict outbound URL allowlist, block internal IP ranges, DNS/redirect checks, and egress controls.
+Outbound HTTP Client + Network
+API8:2023
+Security Misconfiguration
+Verbose stack traces, permissive CORS, missing TLS/headers, exposed debug routes.
+Hardened baseline configs, security headers check in CI, generic RFC 9457 errors, disable debug in prod.
+Platform + Gateway + App
+API9:2023
+Improper Inventory Management
+An old /v1 or forgotten beta host running live on the internet without rate limiting.
+Versioned API inventory with owners & hard sunset dates; identical security controls across all active versions.
+API Platform + DevOps
+API10:2023
+Unsafe Consumption of APIs
+Trusting third-party partner/storage API responses or redirects without validation.
+Validate third-party responses as untrusted input; enforce TLS, timeouts, and redirect caps.
+Integration Clients
+
+In production APIs, developers frequently miss four specific engineering details that turn directly into exploits. First, UUIDs do not fix BOLA—random IDs merely slow down brute-force attacks, but if an ID is leaked in a list response or log and the backend lacks data-layer ownership checks, BOLA is immediately exploited. Verify ownership on every GET, PUT, PATCH, and DELETE request, and run automated authorization matrix tests in CI across two distinct accounts (User A trying to access User B's record). Second, X-Forwarded-For spoofing and atomicity in Rate Limiting: if the backend directly reads untrusted X-Forwarded-For headers for IP throttling, an attacker can bypass rate limits by sending spoofed IPs. Always validate proxy headers via the framework's built-in trusted proxy mechanism (e.g., Express's trust proxy), manage distributed counters in Redis using atomic INCR + EXPIRE or Lua scripts (never non-atomic GET-then-SET), and track per-account / per-user keys alongside IP addresses.
+Third, Strict Content-Type, Security Headers, and CORS: enforce explicit Content-Type on payload requests (415 Unsupported Media Type), return 406 on unsupported Accept headers and 405 on non-allowlisted HTTP methods, and never blindly copy client Accept headers into the response Content-Type. Set mandatory security headers on every HTTPS response: Strict-Transport-Security: max-age=63072000; includeSubDomains; preload (preload is a one-way door, so ramp max-age incrementally: 300s → 1 week → 1 month), X-Content-Type-Options: nosniff, Referrer-Policy: strict-origin-when-cross-origin (use no-referrer on password reset pages), and Cache-Control: no-store on authenticated/sensitive endpoints (no-cache allows local cache storage, whereas no-store prevents it). Enable CORS only when cross-origin browser requests are required, specify exact allowed origins (never use wildcard \* or subdomain regex with credentials), and send Vary: Origin to prevent CDNs/proxies from mixing cross-origin responses.
+Fourth, RFC 9457 Safe Errors, Idempotency, and Zero-Secret Logging: never hide errors inside 200 OK responses and never return stack traces or internal DB details in 500 errors—return a clean error code + trace_id using RFC 9457 Problem Details (application/problem+json). To make non-idempotent mutations (POST/PATCH) retry-safe, implement an Idempotency-Key header + canonical request payload hash check; while the draft-ietf-httpapi-idempotency-key-header draft has been undergoing standardization within the IETF httpapi working group, this header is widely adopted across MDN and production APIs. Always record logs in structured JSON (preventing CR/LF log injection), with UTC millisecond timestamps, user_id (instead of emails), and trace_id sent to an append-only central log platform—and never log passwords (even mistyped ones), JWTs, refresh tokens, session IDs, API keys, DB connection strings, full card numbers, or raw req/res objects.
+
+Login, Authentication, Sessions, and CSRF: 2025–2026 Security Standards
+Old tutorials still teach "8 characters + 1 uppercase + 1 symbol + 90-day password expiry + JWT in localStorage"—in 2026, these are outdated and risky patterns. Standard requirements have been significantly tightened by NIST SP 800-63B-4 (finalized July 2025 as a global benchmark), OWASP ASVS 5.0.0 (released May 30, 2025), and RFC 9700 (OAuth 2.0 Security Best Current Practice).
+
+Login and Password Security (NIST SP 800-63B-4 + OWASP)
+According to NIST SP 800-63B-4, when passwords are the single authentication factor (single-factor sign-in), minimum length SHALL be 15 characters; when passwords are used exclusively alongside MFA, a minimum of 8 characters is permitted. Verifiers SHALL permit passwords up to at least 64 characters (counting spaces, printable ASCII, and Unicode code points normalized under NFC as 1 character) without any truncation. Character-class composition rules ("1 capital, 1 symbol") and periodic 90-day password rotations are explicitly prohibited (SHALL NOT)—force password changes only upon evidence of compromise. Screen all new or changed passwords against a blocklist of commonly used/breached passwords (e.g., Have I Been Pwned k-anonymity API), allow password managers/autofill (SHALL) and paste (SHOULD), remove password hints/security questions, and cap consecutive failed attempts at 100 or fewer (<=100).
+Never use fast hashes (MD5, SHA-1, SHA-256) or unsalted hashes for password storage. The primary standard in the OWASP Password Storage Cheat Sheet is Argon2id—minimum 19 MiB memory (m = 19456 KiB), 2 iterations (t = 2), and parallelism p = 1. If Argon2id is unavailable, use scrypt (N = 2¹⁷ / 128 MiB, r = 8, p = 1), PBKDF2-HMAC-SHA256 for FIPS-140 compliance (≥600,000 iterations), or bcrypt (min work factor 10) in legacy systems—keeping in mind that bcrypt has a maximum input limit of 72 bytes (beyond which inputs are silently truncated, conflicting with NIST's no-truncation rule).
+
+Login endpoints contain a subtle yet high-signal flaw: Timing-Based Account Enumeration. If the backend returns 401 immediately when a user is missing, but runs a slow Argon2id hash verification when the user exists, an attacker can extract registered emails purely by measuring response times. In GitHub security advisory GHSA-wcr9-mvr9-4qh5 (PolarLearn), this exact pattern was exploited: non-existent emails took 150–180 ms (~160 ms typical) whereas existing emails took 600–750 ms (~650 ms typical), creating a consistent ~450 ms+ timing leak.
+Closing this timing leak alongside login and recovery flows requires three mandatory safeguards. First, return identical generic error messages and HTTP status codes across login, signup, and forgot-password endpoints; if a user is not found, execute verification against a pre-computed dummy Argon2id hash, and perform HMAC/token comparisons using constant-time functions (crypto.timingSafeEqual / hmac.compare_digest). Second, bind failed login counters to specific accounts rather than source IPs alone (since attackers rotate residential proxies), implement exponential backoff + CAPTCHA instead of permanent lockouts, and never lock accounts on forgot-password requests to prevent denial-of-service against legitimate users. Third, generate password reset tokens using a 32-byte CSPRNG, store them hashed in the database with short TTLs (typically 15–60 min), construct reset URLs using trusted base URLs rather than untrusted Host headers (Host Header Injection), revoke all active sessions + refresh tokens upon successful reset, and consume OTPs using a single atomic conditional UPDATE (WHERE code_hash = $1 AND used_at IS NULL AND expires_at > NOW()) instead of SELECT-then-UPDATE to prevent parallel redemption.
+
+Auth, OAuth 2.0 (RFC 9700), Sessions vs JWT, and Modern CSRF
+The most common mistake in browser apps and API clients is storing long-lived JWTs or refresh tokens in browser localStorage—a single XSS bug leads to complete account takeover. According to RFC 9700 (OAuth 2.0 Best Current Practice) and OWASP ASVS 5.0, the recommended auth architecture per client type is outlined below:
+
+Auth Pattern
+Recommended Use Case
+Token / Cookie Storage
+Mandatory Security Rules
+Revocation & Key Risk
+Server-Side Session + BFF Cookie
+Web apps, SSR, and browser SPAs (Backend-for-Frontend).
+Opaque ID (OWASP min 64-bit; 128-bit baseline recommended) in \_\_Host- cookie (Secure; HttpOnly; Path=/; SameSite=Lax/Strict).
+Regenerate Session ID upon login & privilege change (Session Fixation defense); idle + absolute timeouts; ASVS 5.0 V7.5.2 active session view & remote revocation.
+Instant server-side revocation (Redis/DB delete). Requires CSRF protection.
+Short-Lived JWT Access + Rotating Refresh Token
+Mobile apps, microservices, and APIs (behind BFF in browser environments).
+Short-lived access token (a few minutes up to max 15–60 min); Refresh token stored encrypted server-side / mobile secure storage (never browser localStorage).
+Prefer asymmetric signatures (e.g., RS256 over MAC/HS256); hardcode expected alg (reject alg: none & RS256→HS256 confusion); verify iss, aud, exp, nbf, typ; Refresh Token Rotation + Reuse Detection (revoke entire token family on replay).
+Access token expires after short TTL; refresh token is instantly revoked server-side on logout, password change, or reuse.
+OAuth 2.0 / OIDC Federation (RFC 9700)
+Google/GitHub/Enterprise SSO and third-party API delegation.
+Backchannel code exchange only; sender-constrained tokens (DPoP RFC 9449 / mTLS RFC 8705) on high-value APIs.
+Authorization Code + PKCE (S256) (block plain & PKCE downgrade); ban Implicit & Password (ROPC) grants; exact redirect_uri match; iss check (RFC 9207) against mix-up; one-time state & auth code.
+Implement single-flight refresh on client (+ brief server grace window) to prevent parallel 401 calls from triggering false reuse alarms.
+
+In cookie-based applications and cookie-authenticated JSON APIs, understanding a critical CSRF nuance is essential: relying solely on SameSite=Lax or Content-Type: application/json does not provide complete protection. SameSite operates on registrable domain (eTLD+1) boundaries rather than origins—if a sibling domain like blog.example.com or a dangling subdomain on app.example.com is compromised, the browser will attach both SameSite=Lax and Strict cookies to cross-origin requests. Additionally, SameSite=Lax sends cookies on top-level GET navigations, which is why no GET endpoint should ever mutate state. Apply four controls for layered CSRF defense:
+Prefix session cookies with \_\_Host- (Secure; HttpOnly; Path=/ and no Domain attribute), preventing sibling subdomains from overwriting or tossing cookies.
+Verify browser-forbidden Fetch Metadata header Sec-Fetch-Site on state-changing routes (POST/PUT/PATCH/DELETE—allow only same-origin or none (reject same-site unless all subdomains are fully trusted/allowlisted). Fall back to strict Origin / Referer allowlists if Sec-Fetch-Site is missing, and emit Vary: Sec-Fetch-Site, Origin.
+Use Synchronizer Tokens or HMAC-Signed Double-Submit Cookies (not naive unsigned double-submit) on pre-auth forms (such as login) and for legacy clients omitting Fetch Metadata.
+Require step-up re-authentication on high-risk actions (password/email/MFA changes, payout destination updates).
+
+Payments Architecture: Razorpay, Stripe, Double-Entry Ledger, and India Compliance
+In payment systems, a minor architectural mistake directly causes financial loss, double charging, or fake "paid" orders. In India, three classic failure modes frequently appear across Razorpay and UPI integrations: trusting client-supplied amount values, fulfilling orders solely on browser callbacks (when mobile/UPI users close tabs upon completing payment), and treating payment.authorized as captured or locking payment.failed as a permanent terminal state—given that users often retry immediately after entering an incorrect PIN in UPI apps, leading Razorpay to send a payment.failed event followed seconds later by payment.captured for the same transaction.
+
+Razorpay (India) and Stripe: Exact Verification & Idempotency Rules
+Both payment gateways share the same foundation—server-side integer minor units (BIGINT paise/cents: ₹499.00 = 49900, never floating-point) and raw HTTP body HMAC signature verification—though headers, secret rotation, and idempotency rules differ:
+
+Control
+Razorpay (India / Global)
+Stripe (Global)
+Critical Gotcha to Avoid
+Checkout Callback Signature
+Constant-time compare on HMAC-SHA256(db*order_id + "|" + razorpay_payment_id, KEY_SECRET).
+Confirm via PaymentIntent status / authoritative webhook (never trust redirect URL alone).
+Always fetch order_id from your own DB during Razorpay verification, never from client request body.
+Webhook Signature Header
+X-Razorpay-Signature = hex HMAC-SHA256 over exact raw request body.
+Stripe-Signature (t=<unix>,v1=<hmac>) over "{t}.{raw_body}" via stripe.webhooks.constructEvent().
+Capture raw bytes before JSON body parsing; re-stringifying parsed JSON causes signature mismatch.
+Webhook Secret Hygiene
+Separate RAZORPAY_WEBHOOK_SECRET (distinct from API key secret; separate secrets for Test and Live).
+Endpoint-specific whsec*... signing secret.
+In-flight retries arrive signed with the old secret after secret rotation—accept previous secret during transition window.
+Replay & Duplicate Protection
+Deduplicate via x-razorpay-event-id header using DB UNIQUE(provider, event_id).
+Default 300-second (5-min) timestamp tolerance + deduplicate via event.id.
+Application-level SELECT-then-INSERT experiences race conditions on concurrent retries—DB PRIMARY KEY/UNIQUE constraints serve as the final guard.
+Response SLA & Retries
+Return 2xx within 5 seconds; exponential backoff over 24h; continuous failures disable webhooks (India self-service replay: up to 7 days, 500 IDs/req, 5 req/24h).
+Return 2xx immediately after durable inbox insertion; queue slow fulfilment to async workers.
+Do not run fulfilment (emails, PDF invoices, inventory) synchronously inside webhook handlers—timeouts trigger duplicate retries.
+Outbound API Idempotency
+Operation-specific headers: X-Payout-Idempotency (mandatory since 15 March 2025, 4–36 chars), X-Refund-Idempotency, X-Transfer-Idempotency.
+Idempotency-Key header (UUID v4, persist in DB prior to call; API v1 may prune after ≥24h; param mismatch = error; reconcile on 500/24h+).
+Generating a new key on every retry breaks idempotency; reusing an old key on a new purchase skips charges.
+
+Double-Entry Immutable Ledger and Race-Condition Defense
+If your application manages wallets, payouts, marketplace splits, or refunds, writing mutable statements like UPDATE wallets SET balance = balance - 500 is fragile. Production payment ledgers follow an Immutable Double-Entry Accounting pattern: three core tables (accounts, journals, postings), explicit ISO 4217 currencies (CHAR(3) like INR), and integer minor units (BIGINT paise). Every posted journal must satisfy this accounting invariant per currency:
+
+posting.signed_amount_minor=0
+A ₹1,000 payment (with a ₹20 processing fee) is recorded across three immutable lifecycle entries: On Capture, Dr PSP receivable ₹1,000, Cr Merchant payable ₹980, Cr Processing fee revenue ₹20; On Settlement, Dr Cash at bank ₹1,000, Cr PSP receivable ₹1,000; and On Merchant Payout, Dr Merchant payable ₹980, Cr Cash at bank ₹980. Do not grant UPDATE/DELETE permissions to the application's runtime DB role on posted journals and postings—refunds and adjustments are always posted via linked compensating journals (reversal_of).
+
+Balanced entries alone do not prevent double-spending (two parallel withdrawal requests can read the same available balance). Therefore, within a single ACID transaction: (1) claim the idempotency key, (2) acquire locks on balance rows via SELECT ... FOR UPDATE (using a deterministic account-ID ordering during multi-account transfers to prevent deadlocks) or use SERIALIZABLE isolation + application retries, (3) insert the journal + balanced postings, (4) update cached balance projections, and (5) insert a Transactional Outbox row before executing COMMIT. Reconcile internal ledgers daily against gateway settlement reports and bank statements, as an internally balanced ledger merely records intention—actual cash movement is verified through reconciliation.
+
+India RBI CoFT Rules and PCI DSS 4.0.1 (2025–2026 Compliance)
+Under RBI circulars (2021–2023) in India, no merchant or payment aggregator other than card issuers and card networks may store actual card credentials (PAN, CVV, expiry) effective October 1, 2022 (even within the interim guest-checkout settlement window, data was required to be purged immediately after settlement). For saved-card checkouts, only network/issuer CoFT tokens (obtained via explicit, non-pre-ticked customer consent + Additional Factor of Authentication/AFA, which customers can de-register at any time) along with last 4 digits + card issuer name for display/reconciliation may be retained. Periodic checks for card data residue across logs, failed-transaction queues, support tickets, and screenshots are mandatory.
+In PCI DSS v4.0.1, preventing browser e-skimming (Magecart) has been mandatory since March 31, 2025 via Requirement 6.4.3 (inventory, authorization, and integrity management of every payment-page script using CSP/SRI) and 11.6.1 (HTTP header and script tamper detection at least every 7 days). The SAQ A update on January 30, 2025 / FAQ 1588 (Feb 28, 2025) clarified the compliance impact across checkout integration choices:
+
+Checkout Integration Type
+Card Data Flow
+Applicable PCI SAQ
+PCI DSS 4.0.1 Script Rules (6.4.3 & 11.6.1)
+Recommendation
+Hosted Checkout Redirect (e.g., Stripe Checkout / Razorpay Hosted Page)
+User leaves the merchant site to complete payment on the gateway's hosted page.
+SAQ A
+Under FAQ 1588, script eligibility criteria do not apply (redirect page and admin access must still remain secure).
+Best default for minimal PCI scope.
+Embedded Iframe / Standard Checkout Modal (e.g., Razorpay Standard / Stripe Elements)
+Gateway iframe is embedded directly inside the merchant checkout page.
+SAQ A
+Eligibility criteria must be fulfilled: either implement 6.4.3/11.6.1 controls or obtain written confirmation from a PCI-compliant PSP.
+Good balance of UX + low scope if CSP/SRI & PSP guidance are followed.
+Direct Post / Custom JS Form
+Merchant page renders card inputs directly and posts data to gateway.
+SAQ A-EP
+Full Requirement 6.4.3 and 11.6.1 are mandatory.
+Avoid unless a dedicated compliance team exists.
+Direct Server Collection
+Raw PAN/CVV passes directly through your backend server.
+SAQ D
+Full 6.4.3, 11.6.1 + extensive CDE audit + RBI CoFT storage ban.
+Strictly avoid in standard application backends.
+
+Database Security, PostgreSQL RLS, Zero-Downtime Migrations, and DPDP Compliance
+The database is your application's ultimate source of truth—in shared-table multi-tenancy, a single forgotten WHERE tenant_id = ? clause without database-level isolation can leak all cross-tenant data. Harden production databases across four concrete layers.
+
+1. Injection Defense, Role Separation, and TLS (verify-full)
+   Every SQL query must be parameterized—ban $queryRawUnsafe and $executeRawUnsafe in Prisma, and eliminate raw SQL string concatenation entirely. In NoSQL stores like MongoDB (and ORM JSON filters), enforce strict primitive validation on inputs and keep Mongoose sanitizeFilter enabled to prevent Operator Injection (such as auth bypasses via unsanitized $ne query keys).
+   Always separate database roles: app_owner (a NOLOGIN or migration-only role) owns and alters schemas/tables, while app_runtime holds only schema-scoped DML rights (SELECT/INSERT/UPDATE/DELETE)—never grant SUPERUSER or BYPASSRLS, and revoke object creation rights on the public schema. Enforce scram-sha-256 and hostssl in pg_hba.conf, and configure idle_in_transaction_session_timeout + statement_timeout to prevent hung transactions.
+   A common silent vulnerability in connection strings is using sslmode=require (or omitting the mode, allowing libpq's default prefer to fall back to plaintext). sslmode=require encrypts traffic but skips server certificate and hostname verification—meaning an active Man-in-the-Middle (MITM) attacker can steal credentials. In production, always enforce sslmode=verify-full (using a trusted CA bundle or sslrootcert=system) and channel_binding=require (SCRAM-SHA-256-PLUS) on supported proxies.
+
+2. PostgreSQL Row-Level Security (RLS) and Four PgBouncer Traps
+   In multi-tenant PostgreSQL, RLS provides defense-in-depth, but four subtle traps exist that break isolation or performance if missed. First, Table Owner Bypass: table owners bypass RLS by default—therefore, combining ENABLE ROW LEVEL SECURITY with ALTER TABLE ... FORCE ROW LEVEL SECURITY alongside a non-BYPASSRLS runtime role is mandatory. Create policies prior to enabling RLS within the same transaction (otherwise default-deny returns 0 rows), include WITH CHECK alongside USING on write policies, and set ALTER VIEW ... SET (security_invoker = true) on PostgreSQL 15+ views (otherwise views expose all data using owner privileges).
+   The second and third traps stem from PgBouncer Transaction Pooling: under pool_mode = transaction, DISCARD ALL does not run, causing session-level SET app.tenant_id statements to persist on server connections and leak data from a previous tenant to the next. Furthermore, SET LOCAL does not accept bind parameters ($1), creating SQL injection risks, while set_config(..., true) resets immediately without warning in autocommit mode. The only safe pattern is wrapping every tenant request in an explicit BEGIN ... COMMIT transaction while executing parameterized SELECT set_config('app.tenant_id', $1, true), and referencing nullif(current_setting('app.tenant_id', true), '') in policies so missing contexts fail-closed (0 rows).
+   The fourth trap concerns performance: PgBouncer v1.21+ (defaulting to max_prepared_statements = 200 in v1.24) shares identical protocol-level prepared statements across different tenants. In a production-style PgBouncer RLS benchmark, PostgreSQL was shown to reuse mismatched generic plans based on the first tenant's statistics—causing a 534-row median tenant query to slow from 0.62 ms to 7.6 ms (~12.3x slower) and a 267,023-row largest tenant query to slow from 77 ms to 137 ms (~1.8x slower).
+   The fix for this latency cliff is direct: make tenant_id the leading index column across all tenant-scoped tables (verify index conditions using EXPLAIN), and set ALTER ROLE app_runtime SET plan_cache_mode = force_custom_plan; on the application role (alongside parameterized queries)—or disable client driver prepared statements (statement_cache_size=0), which measured an overhead of only 37–55 µs per query in the same benchmark.
+
+3. Zero-Downtime PostgreSQL Migrations (Expand-Contract)
+   Executing naive ALTER TABLE statements on live production tables can turn a 5-millisecond metadata change into a full outage, because an ACCESS EXCLUSIVE lock queued behind a long-running read query will block all subsequent SELECT/INSERT/UPDATE queries behind it. Follow these exact patterns across all production schema changes:
+
+Risky Migration Operation
+Production Outage Trap
+Zero-Downtime Safe Pattern
+Any ALTER TABLE without timeout
+Queueing behind long queries requests an ACCESS EXCLUSIVE lock that blocks the entire table.
+Prepend SET lock_timeout = '3s'; to every migration—fail fast and retry.
+Adding NOT NULL constraint
+Direct SET NOT NULL scans the full table under an ACCESS EXCLUSIVE lock.
+(1) ADD CONSTRAINT ... CHECK (col IS NOT NULL) NOT VALID, (2) VALIDATE CONSTRAINT (non-blocking), (3) SET NOT NULL (PG 12+ skips scan), (4) drop redundant check.
+Adding Foreign Key
+Blocks writes across both tables while performing a full scan.
+Create an index on the referencing column first, then ADD CONSTRAINT ... FOREIGN KEY ... NOT VALID, then VALIDATE CONSTRAINT.
+Adding Index / Unique Constraint
+Standard CREATE INDEX blocks all writes.
+Run CREATE INDEX CONCURRENTLY outside transaction blocks; for unique constraints, run CREATE UNIQUE INDEX CONCURRENTLY then ADD CONSTRAINT ... UNIQUE USING INDEX.
+Volatile Default, Type Change, or Rename
+gen_random_uuid() defaults or column type changes rewrite the entire table; RENAME breaks old running application instances.
+Expand → Migrate → Contract: (1) add nullable new column, (2) deploy dual-write, (3) batched backfill (LIMIT 5000 + FOR UPDATE SKIP LOCKED with sleeps), (4) deploy read switch, (5) stop old writes, (6) drop old column in a separate release.
+
+4. Envelope Encryption and India DPDP Rules 2025 Compliance
+   Cloud disk encryption only protects against physical storage theft—anyone running database queries still sees plaintext rows. Use Envelope Encryption for sensitive PII: encrypt data locally per record/tenant using an AES-256-GCM Data Encryption Key (DEK), and store the DEK wrapped with a KMS Key Encryption Key (KEK).
+
+India's DPDP Act, 2023 and DPDP Rules, 2025 (Gazette G.S.R. 846(E), notified November 2025 with a December 2025 corrigendum; Rule 4 Consent Managers active November 13, 2026; and core compliance duties enforceable from May 13, 2027 under the notified 18-month timeline—track official e-Gazette publications for any timeline updates) impose four direct engineering requirements on India-serving backends. Rule 6 (Reasonable Security Safeguards, max penalty ₹250 Crore) mandates encryption/masking/tokenization, server-side access control, automated backups + restore testing, processor DPA security clauses, and retaining access/processing logs for at least 1 year. Rule 7 (Breach Notification, max penalty ₹200 Crore) requires informing affected users without delay and submitting a detailed report to the Data Protection Board within 72 hours—achievable only through queryable audit logs and prepared bulk-notification workflows. Rule 3 and Rule 8 mandate itemized standalone consent notices, consent withdrawal that is as easy as opting in, and erasure upon purpose completion or request—so decouple user PII tables/DEKs from immutable financial ledgers and 1-year security logs to allow PII deletion/crypto-shredding without breaking legal logs or accounting history. Verifiable parental consent and bans on behavioral tracking/targeted ads are mandatory for under-18 users (max penalty ₹200 Crore).
+
+Multi-Phase Security Audit Engine: 5 Open-Source Security Repos Integration
+Writing secure coding rules is only half the job—truly securing a production application requires a continuous Security Audit + Verification Loop that tests code, secrets, dependencies, containers, and live staging endpoints on every PR and release. No single scanner catches everything: deterministic tools (Gitleaks, Semgrep, Trivy, ZAP) catch known secrets, injection patterns, CVEs, IaC misconfigs, and live HTTP flaws cheaply and reliably, whereas Cloudflare's multi-phase adversarial AI audit harness hunts and verifies deep business-logic, BOLA/IDOR, auth-bypass, and race-condition vulnerabilities that static/dynamic scanners miss.
+
+Repository
+Audit Layer
+Core Security Capability
+Essential Commands / Artifacts
+Critical Production Gotcha
+cloudflare/security-audit-skill
+Adversarial Multi-Agent Code Audit
+6-phase isolated subagent audit (Recon → Coverage-Led Hunting → Fresh-Context Adversarial Validation → findings.json → Independent Record Verification → Target-Neutral Report).
+npx skills add https://github.com/cloudflare/security-audit-skill --skill security-audit; artifacts: architecture.md, coverage-ledger.json, findings.json, REPORT.md.
+Single-pass LLM non-determinism catches only ~50% of flaws (run multiple additive passes); OS sandboxing is mandatory for target execution.
+gitleaks/gitleaks
+Secret Scanning (Git History, Disk, Stdin)
+Catches API keys, JWTs, DB passwords, and cloud credentials before committing or in CI history using 222+ built-in regex + entropy rules.
+gitleaks git --pre-commit --staged --redact, gitleaks git --ignore-gitleaks-allow --redact ., gitleaks dir --redact ..
+detect/protect are deprecated in v8.19.0+ (use git/dir/stdin); pass --ignore-gitleaks-allow in CI so AI agents cannot bypass scans using inline gitleaks:allow comments.
+semgrep/semgrep
+Semantic SAST & Custom Taint Rules
+AST-aware static analysis enforcing project-specific security rules in YAML and tracing taint from untrusted sources to dangerous sinks.
+semgrep scan --config p/owasp-top-ten --config p/security-audit --error ., --baseline-commit, --sarif, semgrep scan --test --config ./rules/.
+Community Edition (LGPL 2.1) taint analysis is intraprocedural (single function) only; combine with Pro or AI adversarial audits for cross-file taint analysis.
+aquasecurity/trivy
+SCA, IaC Misconfig, Containers & SBOM
+Scans for vulnerabilities, secrets, and misconfigurations across source lockfiles (fs), Terraform/K8s/Dockerfiles (config), built images (image), and CycloneDX/SPDX SBOMs (sbom).
+trivy fs --scanners vuln,secret,misconfig, trivy config, trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1, .trivyignore.yaml.
+March 2026 Supply-Chain Compromise (CVE-2026-33634): never use floating tags (@v0, :latest)—always pin exact digests or verified full commit SHAs.
+zaproxy/zaproxy
+DAST & OpenAPI/GraphQL Runtime Scanning
+Executes passive header/cookie checks on running web apps and OpenAPI/GraphQL/SOAP APIs, alongside active staging attacks (SQLi, XSS, SSRF, XXE).
+ghcr.io/zaproxy/zaproxy:stable: zap-baseline.py (PR passive), zap-api-scan.py -f openapi (staging), zap.sh -cmd -autorun zap.yaml.
+Run active scans only against authorized disposable staging environments; set /logout.\*, delete-account, and payment endpoints as OUTOFSCOPE; ZAP misses business-logic/BOLA flaws.
+
+Why Cloudflare's security-audit-skill 6-Phase Adversarial Design is Powerful
+In standard AI code reviews, a single agent discovers bugs and confirms them itself, leading to false positives and missed trust boundaries. cloudflare/security-audit-skill solves this issue using strict subagent isolation and three-state verdicts:
+Phase 1 (Reconnaissance): Recon subagents map repository architecture, entry points, trust boundaries, and input surfaces into architecture.md and coverage-ledger.json, and the parent coordinator verifies completeness using zero-dependency validate-coverage-ledger.cjs.
+Phase 2 (Coverage-Led Hunting): Isolated hunter subagents hunt across assigned ledger units and 11 domain attack matrices; dedicated coverage critics then inspect the ledger to flag unexamined trust boundaries and blind spots.
+Phase 3 (Adversarial Candidate Validation): Every unique candidate is handed to a brand-new verifier subagent (with a clean context window) following the rule: "The agent that checks a finding is never the agent that found it." The verifier traces upstream sanitizers, auth middleware, and type guards to attempt to disprove the bug.
+Phase 4 (Structured Output & Three-State Verdicts): Candidates are written to findings.json and validated against report-schema.json via validate-findings.cjs. Every record strictly takes one of three states: confirmed (complete source-to-sink trace + real trust-boundary violation + bounded observed result), needs_validation (source-grounded lead blocked by an unresolved runtime fact—recording the exact unresolved fact and carrying no severity rating so speculative noise does not fill the triage queue), and rejected (retaining disproved paths so future runs do not waste time on the same false positive).
+Phase 5 (Independent Record Verification): Fresh verifier agents re-verify every confirmed and needs_validation claim in findings.json against source code; any corrections trigger validate-findings.cjs and an additional verification pass.
+Phase 6 (Target-Neutral Reporting): Only the parent coordinator writes shared audit artifacts, generating REPORT.md, FINDINGS-DETAIL.md, and NEEDS-VALIDATION.md from verified JSON.
+
+Claude Code Skill Architecture: Progressive Disclosure and Deterministic Hooks
+Now let us look at how to package all these backend rules and 5-repo audit workflows into a Claude Code SKILL.md file so Claude writes production-safe code and executes deep security audits across every task without bloating the context window.
+Introduced by Anthropic, Agent Skills (SKILL.md) is an open standard (donated to the Linux Foundation's Agentic AI Foundation in October 2026 at agentskills.io) supported across Claude Code, Cursor, VS Code/GitHub Copilot, OpenAI Codex, and Gemini CLI. The core design operates on Three-Tier Progressive Disclosure: at startup, Tier 1 (Metadata — ~100 tokens/skill) loads only name and description (plus when_to_use), capping the full skill list at ~1% of the context window and truncating combined description + when_to_use at 1,536 characters. Upon task match (or explicit invocation of /backend-security-architecture), Tier 2 (SKILL.md Body — <500 lines / <5,000 tokens recommended) is loaded. Deep domain playbooks (references/\*.md, always one level deep from SKILL.md) and executable scripts open on demand in Tier 3—a split yielding up to 70%+ token savings when complete reference docs are unnecessary, according to community skill-engineering guides.
+
+Keep three critical implementation details in mind when writing Claude Code frontmatter and hooks. First, allowed-tools pre-approves tools rather than restricting them: listed tools run without permission prompts during that turn while unlisted tools remain callable; use disallowed-tools or settings deny rules to enforce strict restrictions. Second, Claude Code silently ignores unrecognized YAML frontmatter fields without raising errors—always run claude plugin validate .claude/skills or skills-ref validate; and if sharing the skill on claude.ai or the Skills API, keep only the 6 open-standard fields (name, description, license, compatibility, metadata, allowed-tools) as Claude Code extensions (when_to_use, paths, argument-hint, arguments, hooks, context: fork) are rejected there. Third, exit 1 or script crashes in PreToolUse hooks default to fail-open behavior—only exit 2 (or JSON permissionDecision: "deny") blocks actions, and setting "onFailure": "block" in Claude Code v2.1.295+ enforces fail-closed behavior even during script crashes.
+
+Recommended .claude/ Directory Layout
+Commit these files to your project root so the entire team (as well as Cursor and VS Code Copilot users) automatically inherits identical security build and audit standards:
+
+File Path
+Role in Architecture
+Load Timing / Execution
+.claude/skills/backend-security-architecture/SKILL.md
+English core skill router: hard bans, secure build workflows, 6-phase adversarial audit workflow, and 5-repo scanner gates.
+Metadata at startup; full body (~310 lines, well under 500-line / 30 KB limits) when backend or audit task matches.
+.claude/skills/backend-security-architecture/references/api-auth-login.md
+Deep rules for OWASP API Top 10, NIST 800-63B-4, Argon2id, RFC 9700 OAuth, JWT & CSRF.
+Read on demand when building/auditing APIs, login, or auth.
+.claude/skills/backend-security-architecture/references/payments-ledger.md
+Razorpay/Stripe raw-body webhooks, UPI retry edge cases, idempotency & double-entry ledger SQL.
+Read on demand when touching checkout, webhooks, wallets, or refunds.
+.claude/skills/backend-security-architecture/references/database-rls-migrations.md
+PostgreSQL RLS + PgBouncer set_config, plan_cache_mode, sslmode=verify-full, Expand-Contract.
+Read on demand when writing schemas, queries, RLS, or migrations.
+.claude/skills/backend-security-architecture/references/compliance-india-dpdp.md
+RBI CoFT card ban, PCI DSS 4.0.1 SAQ A (FAQ 1588), India DPDP Rules 2025 & log redaction.
+Read on demand for PII, cards, logging, or India compliance work.
+.claude/skills/backend-security-architecture/references/security-audit-tools.md
+Deep operational playbook for cloudflare/security-audit-skill, gitleaks, semgrep taint YAML, trivy SBOM/pinning, and zaproxy DAST/Automation Framework.
+Read on demand when running security audits, writing custom SAST rules, or configuring CI/DAST gates.
+.claude/skills/backend-security-architecture/scripts/security-gate.sh
+Fail-closed automated scanner runner (Gitleaks git/dir + --ignore-gitleaks-allow, Semgrep SARIF/error, Trivy fs/config, OSV-Scanner, optional staging ZAP passive baseline).
+Executed by Claude before declaring any security build or audit remediation done.
+.claude/settings.json & .claude/hooks/backend-security-guard.py
+Fail-closed PreToolUse guardrail blocking secrets, .env reads, and banned patterns.
+Runs deterministically (~5–50 ms for stdlib scripts) before Read, Write, Edit, and Bash calls.
+
+Complete Production-Ready SKILL.md File (English, Properly Spaced, Copy-Paste Ready)
+The complete SKILL.md file provided below is written in clear English with generous spacing across every section, heading, list, and command block. It incorporates backend security build rules alongside a complete Security Audit + App Hardening workflow spanning all five repositories (cloudflare/security-audit-skill, gitleaks/gitleaks, semgrep/semgrep, aquasecurity/trivy, and zaproxy/zaproxy). Save this directly to .claude/skills/backend-security-architecture/SKILL.md. (If uploading this same skill to claude.ai or the Anthropic Skills API, simply remove the when_to_use, argument-hint, arguments, and paths fields from the frontmatter.)
+
+## Markdown
+
+name: backend-security-architecture
+description: Designs, implements, and runs multi-phase adversarial security audits for backend APIs, authentication, login, payments, webhooks, ledgers, and databases. Combines Cloudflare's 6-phase isolated audit workflow with Gitleaks, Semgrep, Trivy, and ZAP to secure and verify apps. Use when building, hardening, or security-auditing REST/GraphQL APIs, OAuth/JWT/CSRF, Razorpay/Stripe, PostgreSQL RLS, migrations, containers, or CI gates. NOT FOR pure frontend CSS styling or static marketing copy.
+when_to_use: User asks to build, secure, harden, or run a security audit on backend routes, login, OAuth, JWT, cookies, CSRF, Razorpay/Stripe webhooks, ledgers, SQL/NoSQL queries, RLS, migrations, secrets scanning (Gitleaks), SAST/taint rules (Semgrep), dependency/IaC/container scans (Trivy), or staging DAST/API scans (ZAP).
+argument-hint: "[mode: design|implement|audit|remediate] [target-path-or-domain]"
+arguments:
+
+- mode
+- target
+  paths:
+- "**/api/**"
+- "**/routes/**"
+- "**/controllers/**"
+- "**/auth/**"
+- "**/payments/**"
+- "**/webhooks/**"
+- "**/prisma/**"
+- "**/migrations/**"
+- "**/db/**"
+- "**/infra/**"
+- "\*_/Dockerfile_"
+- "**/.github/workflows/**"
+  allowed-tools:
+- Read
+- Grep
+- Glob
+- Bash(bash .claude/skills/backend-security-architecture/scripts/security-gate.sh\*)
+- Bash(gitleaks \*)
+- Bash(semgrep \*)
+- Bash(trivy \*)
+  metadata:
+  version: "2.0.0"
+  domain: "backend-security-and-audit"
+  standards: "OWASP-API-2023,OWASP-ASVS-5.0,NIST-800-63B-4,RFC-9700,PCI-DSS-4.0.1,RBI-CoFT,DPDP-2025"
+  integrated-repos: "cloudflare/security-audit-skill,gitleaks/gitleaks,semgrep/semgrep,aquasecurity/trivy,zaproxy/zaproxy"
+
+---
+
+# Backend Security Architecture & Multi-Phase Security Audit Skill
+
+Follow these non-negotiable invariants whenever designing, implementing, auditing, or remediating backend code (`mode`: `$mode`, `target`: `$target`).
+
+Treat all client inputs, browser callbacks, proxy headers, third-party API responses, and unverified scanner suppressions as untrusted.
+
+---
+
+## Integrated Open-Source Security Stack
+
+This skill unifies secure-by-design backend engineering with five authoritative open-source security repositories:
+
+| Repository                                           | Layer                      | Role in This Skill                                                                                                                                                                  |
+| :--------------------------------------------------- | :------------------------- | :---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `https://github.com/cloudflare/security-audit-skill` | Adversarial AI Audit       | 6-phase isolated audit harness (Recon, Coverage-Led Hunting, Fresh-Context Validation, Structured `findings.json`, Independent Record Verification, Reporting)                      |
+| `https://github.com/gitleaks/gitleaks`               | Secret Scanning            | Git history (`gitleaks git`), disk/build outputs (`gitleaks dir`), staged pre-commit checks, and CI `--ignore-gitleaks-allow` anti-bypass enforcement                               |
+| `https://github.com/semgrep/semgrep`                 | Semantic SAST & Taint      | AST-level OWASP rules, custom YAML `mode: taint` rules (`pattern-sources`, `pattern-sinks`, `pattern-sanitizers`), diff-aware `--baseline-commit`, and `--test` verification        |
+| `https://github.com/aquasecurity/trivy`              | SCA, IaC, Containers, SBOM | Filesystem (`trivy fs`), IaC (`trivy config`), container (`trivy image`), and SBOM (`trivy sbom`) scanning with `.trivyignore.yaml` expiry hygiene and immutable SHA/digest pinning |
+| `https://github.com/zaproxy/zaproxy`                 | DAST & API Runtime Scan    | Passive PR baselines (`zap-baseline.py`), OpenAPI/GraphQL staging scans (`zap-api-scan.py`), and Automation Framework (`zap.sh -cmd -autorun`) with strict safety exclusions        |
+
+---
+
+## Progressive Disclosure: Read Domain Reference First
+
+Before writing or auditing code in a specific area, read ONLY the matching one-level-deep reference file from `${CLAUDE_SKILL_DIR}/references/`:
+
+| Domain / Task                                                                     | Reference File to Read                                      |
+| :-------------------------------------------------------------------------------- | :---------------------------------------------------------- |
+| REST/GraphQL APIs, OWASP API Top 10, Login, Argon2id, OAuth/JWT, Cookies, CSRF    | `${CLAUDE_SKILL_DIR}/references/api-auth-login.md`          |
+| Razorpay/Stripe Checkout, Webhooks, UPI Retries, Idempotency, Double-Entry Ledger | `${CLAUDE_SKILL_DIR}/references/payments-ledger.md`         |
+| SQL/NoSQL Injection, PostgreSQL RLS + PgBouncer, TLS, Zero-Downtime Migrations    | `${CLAUDE_SKILL_DIR}/references/database-rls-migrations.md` |
+| RBI CoFT Card Rules, PCI DSS 4.0.1 SAQ A, India DPDP 2025, Structured PII Logging | `${CLAUDE_SKILL_DIR}/references/compliance-india-dpdp.md`   |
+| 6-Phase Cloudflare Audit, Gitleaks, Semgrep Taint YAML, Trivy Pinning, ZAP DAST   | `${CLAUDE_SKILL_DIR}/references/security-audit-tools.md`    |
+
+---
+
+## Hard Bans (Never Generate or Approve These Anti-Patterns)
+
+1. **Never trust client-supplied prices, roles, or tenant IDs.** Compute payment amounts server-side in integer minor units (`BIGINT` paise/cents, never floating-point). Derive `user_id` and `tenant_id` strictly from verified server sessions or signed token claims.
+
+2. **Never rely on UUIDs alone for authorization (BOLA).** Every `GET`, `PUT`, `PATCH`, and `DELETE` accessing a user or tenant record must enforce ownership at the data layer.
+
+3. **Never pass raw `req.body` into an ORM or query filter (BOPLA / Operator Injection).** Validate all inputs through strict allowlist schemas (rejecting unknown keys) and serialize explicit response DTOs.
+
+4. **Never return early on missing login accounts or use fast password hashes.** Ban MD5, SHA-1, SHA-256, and unsalted hashes for passwords. Always verify against a precomputed dummy Argon2id hash when a user is not found to block timing-based account enumeration.
+
+5. **Never enforce NIST-prohibited password rules or store tokens in `localStorage`.** Do not require character-class composition rules or periodic 90-day resets; never silently truncate passwords (beware bcrypt's 72-byte limit). Never store refresh tokens or long-lived JWTs in browser `localStorage`.
+
+6. **Never rely solely on `SameSite=Lax` or `Content-Type: application/json` for CSRF.** Never mutate state on `GET`. Enforce Fetch Metadata (`Sec-Fetch-Site`) + fail-closed `Origin` allowlist fallback + `__Host-` cookies (+ CSRF token for pre-auth or legacy clients).
+
+7. **Never fulfill orders from a browser callback alone or parse webhook JSON before HMAC verification.** Always verify exact raw request bytes, deduplicate with a database `UNIQUE` constraint (never `SELECT`-then-`INSERT`), and never treat `payment.authorized` as captured.
+
+8. **Never store raw card PAN, CVV, or expiry (RBI CoFT / PCI DSS).** Never log passwords, tokens, session IDs, API keys, webhook secrets, database connection strings, full card numbers, or raw `req`/`res` objects.
+
+9. **Never use `$queryRawUnsafe`, string-concatenated SQL, `sslmode=require` in production, or session-level `SET` with PgBouncer.** Always use parameterized queries, `sslmode=verify-full` with CA verification, and transaction-scoped `set_config('app.tenant_id', $1, true)` inside `BEGIN...COMMIT`.
+
+10. **Never run blocking DDL without `lock_timeout`, floating CI scanner tags, or unauthorized active DAST scans.** Never run direct `NOT NULL`, direct FKs, or direct `CREATE INDEX` on live tables. Never use floating tags (`:latest`, `@v0`) for Trivy/ZAP in CI. Never run ZAP active scans against production or unapproved targets.
+
+---
+
+## Mode A: Secure Backend Build Workflows (Low-Freedom Sequences)
+
+### 1. API Endpoint Hardening
+
+- Enforce HTTPS, explicit HTTP method allowlists (`405`), gateway request body size limits (`413`), and strict `Content-Type` validation (`415`).
+
+- Authenticate caller, enforce deny-by-default function-level authorization (BFLA), then parse request inputs with a strict allowlist schema (BOPLA).
+
+- Enforce pagination with a hard maximum page size on every list endpoint and query depth/complexity limits on GraphQL APIs.
+
+- Apply atomic Redis rate limiting (Lua script or `INCR` + `EXPIRE`) keyed by account/user ID and framework-validated trusted proxy IP (never trust raw `X-Forwarded-For`).
+
+- Return explicit response DTOs, `Cache-Control: no-store` on sensitive endpoints, `Vary: Origin` with exact-origin CORS allowlists, and RFC 9457 (`application/problem+json`) errors containing a `trace_id` and zero stack traces.
+
+### 2. Login, Session & Token Security
+
+- Enforce NIST SP 800-63B-4: minimum 15 characters for password-only login (minimum 8 when exclusively paired with MFA), accept at least 64 characters including spaces and Unicode (NFC) with zero truncation, screen against a breached-password blocklist, permit password managers/autofill, and cap consecutive failed attempts at `<= 100` using account-centric exponential backoff.
+
+- Hash passwords with Argon2id (minimum `m=19456` KiB / 19 MiB, `t=2`, `p=1`). Execute dummy-hash verification for unknown accounts and return identical generic error responses.
+
+- Use server-side sessions or a Backend-for-Frontend (BFF) for browser apps with `__Host-` cookies (`Secure; HttpOnly; Path=/; SameSite=Lax` or `Strict`), `>= 128-bit` CSPRNG session IDs, session ID regeneration on login and privilege escalation, idle + absolute timeouts, and ASVS 5.0 V7.5.2 active session revocation.
+
+- For OAuth 2.0 and JWTs: enforce Authorization Code + PKCE (`S256`) only, reject `plain` and PKCE downgrades, ban Implicit and Password (ROPC) grants, enforce exact `redirect_uri` matching, verify `iss` (RFC 9207), hardcode asymmetric JWT `alg` allowlists (e.g., `RS256`), validate `iss`/`aud`/`exp`/`nbf`/`typ`, keep access tokens short-lived, and rotate refresh tokens with full-family revocation upon reuse.
+
+- For password resets and OTPs: generate 32-byte CSPRNG reset tokens stored hashed in the database, construct reset URLs from a hardcoded trusted base URL (never the `Host` header), emit `Referrer-Policy: no-referrer`, invalidate all active sessions on reset, and consume OTPs using one atomic conditional `UPDATE`.
+
+### 3. Payments, Webhooks & Double-Entry Ledger
+
+- Create payment orders strictly server-side from database prices using integer minor units (`BIGINT`) and ISO 4217 `CHAR(3)` currency codes. Persist outbound idempotency keys before making gateway calls.
+
+- Verify Razorpay checkout callbacks with constant-time `HMAC-SHA256(db_order_id + "|" + razorpay_payment_id, RAZORPAY_KEY_SECRET)` using `order_id` loaded from your database; treat callbacks as UI feedback only.
+
+- Verify webhooks on exact raw HTTP body bytes captured before JSON parsing (`X-Razorpay-Signature` with separate `RAZORPAY_WEBHOOK_SECRET`, or `Stripe-Signature` via `constructEvent()` enforcing the 300-second replay window).
+
+- Inside ONE ACID transaction: insert `(provider, event_id)` into `processed_events` (`UNIQUE` constraint) + transition state / write outbox event -> commit -> return `2xx` within 5 seconds -> run downstream fulfilment asynchronously. Handle out-of-order deliveries safely (including UPI `payment.failed` followed by `payment.captured`).
+
+- For wallets, payouts, and marketplace splits: post immutable double-entry journals (`accounts`, `journals`, `postings`) enforcing `SUM(signed_amount_minor) = 0` per currency, serialize concurrent debits via deterministic-order `SELECT ... FOR UPDATE` (or `SERIALIZABLE` + retry), and record refunds strictly as linked `reversal_of` compensating journals.
+
+### 4. Database Multi-Tenancy & Zero-Downtime Migrations
+
+- Separate `app_owner` (DDL/migrations) from `app_runtime` (schema-scoped DML only, no `SUPERUSER`, no `BYPASSRLS`). Enforce `sslmode=verify-full` with explicit CA verification in production DSNs.
+
+- Enable both `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` (create policies before enabling inside a single transaction). Define both `USING` and `WITH CHECK` referencing `nullif(current_setting('app.tenant_id', true), '')`. Set `security_invoker = true` on PostgreSQL 15+ views.
+
+- Under PgBouncer transaction pooling: wrap tenant operations in explicit `BEGIN...COMMIT`, run parameterized `SELECT set_config('app.tenant_id', $1, true)`, place `tenant_id` as the leading index column, and configure `ALTER ROLE app_runtime SET plan_cache_mode = force_custom_plan;`.
+
+- Prepend `SET lock_timeout = '3s';` to every migration. Use `CHECK ... NOT VALID` + `VALIDATE CONSTRAINT` for `NOT NULL` and Foreign Keys, execute `CREATE INDEX CONCURRENTLY` outside transactions, backfill in batches (`LIMIT 5000 FOR UPDATE SKIP LOCKED`), and split breaking schema edits across Expand -> Migrate -> Contract releases.
+
+---
+
+## Mode B: Multi-Phase Security Audit & App Hardening Workflow
+
+When `mode` is `audit` or `remediate` (or the user asks to security-audit an existing app), read `${CLAUDE_SKILL_DIR}/references/security-audit-tools.md` first and execute this exact sequence:
+
+### Phase 1: Reconnaissance & Trust-Boundary Mapping (Cloudflare Pattern)
+
+- Map the repository architecture, entry points, authentication/session layers, payment/webhook flows, database access paths, and third-party integrations into `architecture.md`.
+
+- Build a `coverage-ledger.json` inventorying every auditable unit (routes, controllers, middleware, DB queries, migrations, webhook handlers, Dockerfiles, CI workflows) so zero files are skipped silently.
+
+### Phase 2: Deterministic Baseline Scanning (Gitleaks + Semgrep + Trivy + ZAP)
+
+- **Secrets (Gitleaks)**: Run `gitleaks git --no-banner --redact --ignore-gitleaks-allow .` and `gitleaks dir --no-banner --redact .` to detect leaked credentials in Git history, working trees, and build artifacts.
+
+- **SAST & Taint (Semgrep)**: Run `semgrep scan --config p/owasp-top-ten --config p/security-audit --metrics=off --sarif --output semgrep.sarif .` (or `--baseline-commit origin/main` on PRs). Write and verify project-specific YAML `mode: taint` rules with `semgrep scan --test --config ./rules/`.
+
+- **Dependencies, IaC & Containers (Trivy)**: Run two-pass scans (`trivy fs --scanners vuln,secret,misconfig`, `trivy config ./infra`, and `trivy image` / `trivy sbom` on built artifacts). Audit CI workflows to ensure Trivy and ZAP images/actions are pinned to immutable digests or verified full commit SHAs (never floating tags).
+
+- **Dynamic Runtime Scan (ZAP — Authorized Targets Only)**: Run passive `zap-baseline.py` against local/staging URLs; run `zap-api-scan.py -f openapi|graphql` or `zap.sh -cmd -autorun zap.yaml` ONLY against authorized disposable staging environments with `/logout.*`, delete-account, and payment endpoints excluded.
+
+### Phase 3: Coverage-Led Adversarial Hunting (Cloudflare Pattern)
+
+- Using isolated subagents (or clean review passes per domain), hunt high-impact flaws that deterministic scanners miss: BOLA/IDOR, BOPLA mass assignment, BFLA privilege escalation, timing-based account enumeration, JWT/OAuth downgrade bugs, webhook replay/raw-body bugs, payment/OTP race conditions, and PostgreSQL RLS/PgBouncer leaks.
+
+- Run a dedicated **coverage critic** pass against `coverage-ledger.json` to flag unexamined trust boundaries and blind spots.
+
+### Phase 4: Fresh-Context Adversarial Validation & Three-State Verdicts
+
+- Follow the strict separation invariant: **the agent that validates a finding must never be the agent that discovered it.**
+
+- Hand each candidate to a fresh verifier subagent whose job is to trace source-to-sink data flow, inspect upstream sanitizers/middleware, and attempt to disprove the finding.
+
+- Record every candidate in `findings.json` using strictly three verdict states:
+  - `confirmed`: Complete end-to-end source-to-sink trace, real trust-boundary violation affecting a concrete resource/principal, and bounded observed evidence.
+  - `needs_validation`: Source-grounded lead blocked by an unresolved runtime or external fact — record the exact unresolved fact and assign **no severity rating**.
+  - `rejected`: Disproved candidate kept in `findings.json` to prevent redundant re-investigation in future passes.
+
+- Do not execute untrusted target builds or fuzzing outside an OS sandbox (isolated loopback, read-only mounts, no external network, resource limits); without a sandbox, mark execution-dependent leads as `needs_validation`.
+
+### Phase 5: Independent Verification, Reporting & Remediation
+
+- Run a fresh verification pass on all `confirmed` and `needs_validation` entries in `findings.json` to confirm exact file paths, line numbers, and exploitability claims.
+
+- Generate target-neutral reports (`REPORT.md`, `FINDINGS-DETAIL.md`, `NEEDS-VALIDATION.md`) prioritized by verified impact.
+
+- Note LLM single-run incompleteness: for critical repositories, recommend running multiple additive audit passes alongside CI scanners.
+
+- In `remediate` mode, fix every `confirmed` issue following Mode A invariants, add regression tests (BOLA, 1-byte webhook tamper, parallel race, CSRF), and re-run all verification gates until clean.
+
+---
+
+## Execution & Audit Checklist (Copy Into Working Notes)
+
+- [ ] Read the relevant `${CLAUDE_SKILL_DIR}/references/*.md` file(s) before writing or auditing code.
+
+- [ ] Verify trust boundaries: zero client-controlled amounts, roles, tenant IDs, or proxy IPs.
+
+- [ ] Verify OWASP API Top 10 controls (BOLA ownership, BOPLA strict DTOs, BFLA default-deny, atomic Redis rate limit, SSRF allowlist).
+
+- [ ] Verify Auth/Login controls (Argon2id + dummy hash, NIST 800-63B-4, `__Host-` cookie + `Sec-Fetch-Site`, atomic OTP, PKCE `S256`, refresh rotation).
+
+- [ ] Verify Payment invariants (raw-body HMAC, separate webhook secret, DB unique inbox, `<5s` `2xx`, double-entry balance + lock, zero raw card storage).
+
+- [ ] Verify Database safety (`set_config` inside `BEGIN...COMMIT`, `FORCE RLS`, `verify-full`, `plan_cache_mode`, zero-downtime `lock_timeout` / `NOT VALID` / `CONCURRENTLY`).
+
+- [ ] Verify Structured JSON logging (`trace_id`, zero secrets/PII) and India compliance (RBI CoFT, PCI DSS 4.0.1 SAQ A, DPDP 1-year logs + decoupled PII erasure).
+
+- [ ] Complete 5-repo audit gates: Gitleaks (`git`/`dir` + `--ignore-gitleaks-allow`), Semgrep (SAST + custom taint rules), Trivy (`fs`/`config`/`image` + pinned SHAs), ZAP (authorized staging only), and fresh-context adversarial finding verification.
+
+---
+
+## Mandatory Verification Loop (Do Not Skip)
+
+Before marking work complete, execute and confirm passing results for all applicable checks:
+
+1. **Automated Security Gate Script**: Run `bash .claude/skills/backend-security-architecture/scripts/security-gate.sh` (Gitleaks, Semgrep, Trivy, OSV-Scanner, and optional staging ZAP passive baseline). Fix every real finding; never silence leaks with inline `gitleaks:allow` or unreviewed ignores.
+
+2. **Dual-Account BOLA Test**: Authenticate as User A and attempt `GET`, `PATCH`, and `DELETE` on User B's object IDs; assert `403` or `404` with zero data leakage.
+
+3. **1-Byte Tampered Webhook Test**: Mutate 1 byte of a valid webhook raw body and assert rejection (`400`/`401`) before any database write or queue enqueue.
+
+4. **Concurrency & Replay Test**: Fire `>= 20` parallel requests (`Promise.all` or synchronized threads) against payment redemption, wallet debit, OTP verification, and duplicate webhook delivery; assert exactly 1 state mutation and intact double-entry ledger balance.
+
+5. **CSRF Replay Check**: Replay a cookie-authenticated mutating request with `Sec-Fetch-Site: cross-site`; assert `403`.
+
+---
+
+## When Not to Use
+
+Do not activate this skill for pure CSS/layout styling, UI animations, marketing copywriting, or read-only documentation edits unrelated to APIs, authentication, payments, databases, logging, containers, or security audits.
+
+Supporting Reference Files, Security Hooks, and Automated Gates
+To keep SKILL.md lean (<500 lines) per best practices, split deep implementation rules into five one-level-deep references/ files. Additionally, attach a fail-closed PreToolUse hook and an upgraded security-gate.sh script for deterministic enforcement.
+
+1. Five One-Level-Deep references/ Files
+   Save each reference file inside .claude/skills/backend-security-architecture/references/. (If any reference file eventually exceeds 100 lines, add a short Table of Contents at the top.)
+
+references/api-auth-login.md
+API, Login, Auth & CSRF Deep Reference
+
+1. OWASP API Security Top 10 (2023) Enforcement Rules
+   API1 (BOLA): Query with composite ownership filter (WHERE id = $1 AND tenant_id = $2 AND user_id = $3), never fetch by ID alone and filter later.
+   API3 (BOPLA): Use strict schema validation (reject unknown fields) on input; map DB models to explicit output DTOs so internal flags (is_admin, password_hash, internal_notes) never serialize.
+   API4 (Resource Caps): Enforce gateway body size cap (413), max page size (e.g., <= 100), GraphQL depth/complexity limits, and per-user SMS/OTP spend throttles.
+   API5 (BFLA): Default-deny RBAC middleware attached to every router; isolate /admin routes behind separate authz guard + MFA.
+   API7 (SSRF) & API10 (3rd-Party APIs): Validate outbound URLs against strict allowlists, block private/internal IP ranges and cloud metadata endpoints, disable blind redirects, enforce TLS and short timeouts.
+2. HTTP Security Headers, CORS & RFC 9457 Errors
+   Mandatory headers:
+   Strict-Transport-Security: max-age=63072000; includeSubDomains; preload (ramp max-age gradually before preload)
+   X-Content-Type-Options: nosniff
+   Cache-Control: no-store on all authenticated/sensitive responses (never no-cache alone)
+   Referrer-Policy: strict-origin-when-cross-origin (no-referrer on password reset pages)
+   Content-Security-Policy: frame-ancestors 'none'; object-src 'none'; base-uri 'none' (+ strict nonce script-src on HTML)
+   Cross-Origin-Opener-Policy: same-origin (or same-origin-allow-popups for OAuth/payment popups)
+   CORS: Never use wildcard \* or loose subdomain regex with Access-Control-Allow-Credentials: true. Match exact origins and always emit Vary: Origin.
+   Errors: Return Content-Type: application/problem+json (RFC 9457) with type, title, status, detail (generic safe text), and instance/trace_id. Never leak stack traces or DB driver messages.
+3. Login, Argon2id & NIST SP 800-63B-4
+   Length floors: >=15 chars for password-only login; >=8 chars exclusively within MFA; accept >=64 chars with spaces & Unicode (NFC), zero truncation.
+   Prohibited: character-class composition rules, mandatory periodic resets, password hints, security questions.
+   Required: breached-password blocklist check (e.g., HIBP k-anonymity), password manager/autofill & paste support, consecutive failure cap <=100 with account-centric exponential backoff + CAPTCHA.
+   Hashing: Argon2id baseline m=19456 KiB (19 MiB), t=2, p=1 (fallbacks: scrypt N=2^17, r=8, p=1; FIPS PBKDF2-HMAC-SHA256 >=600,000 iters; legacy bcrypt min cost 10 with 72-byte limit awareness).
+   Constant-time login: If user lookup returns null, still execute argon2.verify(DUMMY_ARGON2ID_HASH, submittedPassword) before returning generic 401 Invalid credentials.
+   Atomic OTP consumption: UPDATE otps SET used_at = NOW() WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL AND expires_at > NOW() RETURNING id (zero TOCTOU race).
+4. OAuth 2.0 (RFC 9700), JWT, Sessions & Modern CSRF
+   OAuth: Authorization Code + PKCE (S256) only; reject plain and PKCE downgrade; ban Implicit and Password (ROPC) grants; exact redirect_uri match; verify iss (RFC 9207); single-use auth codes & state.
+   JWT: Prefer asymmetric signatures over MACs; hardcode expected alg (e.g., RS256); reject alg: none and untrusted kid/jku/x5u; validate iss, aud, exp, nbf, and typ (at+jwt); keep access token TTL short (a few minutes up to 15 min max).
+   Refresh tokens: Rotate on every use; if a retired token is replayed, revoke the entire token family and alert. Make client refresh single-flight with a brief server grace window for dropped responses. Revoke on logout, password change, or account disablement.
+   Cookies & CSRF: Name cookie \_\_Host-session with Secure; HttpOnly; Path=/; SameSite=Lax (no Domain attribute), >=128-bit CSPRNG value (OWASP min 64-bit), regenerate on login/escalation. On POST/PUT/PATCH/DELETE, enforce Sec-Fetch-Site: same-origin (or none) with fail-closed Origin/Referer allowlist fallback and Vary: Sec-Fetch-Site, Origin (+ synchronizer or HMAC-signed double-submit token for pre-auth/legacy clients).
+   references/payments-ledger.md
+   Payments, Webhooks & Double-Entry Ledger Deep Reference
+5. Two-Phase Checkout & Raw-Body Webhook Verification
+   Store all monetary values as BIGINT integer minor units (49900 = INR 499.00) with currency_code CHAR(3) (ISO 4217). Never use FLOAT/DOUBLE/JS decimals.
+   Order creation (Server-side only): Query product prices from DB -> create order with gateway -> persist (order_id, user_id, amount_minor, currency_code, status='created', idempotency_key).
+   Razorpay Checkout Verification: Recompute HMAC-SHA256(dbOrder.gateway_order_id + "|" + req.razorpay_payment_id, RAZORPAY_KEY_SECRET) and compare with crypto.timingSafeEqual. Never use req.razorpay_order_id blindly; treat callback as UX feedback only.
+   Razorpay Webhook Verification:
+   Capture exact raw body bytes BEFORE global JSON parsing (e.g., raw body middleware or await req.text()).
+   Verify X-Razorpay-Signature with HMAC-SHA256(rawBody, RAZORPAY_WEBHOOK_SECRET) (separate from API key secret; support previous secret during rotation).
+   Deduplicate via x-razorpay-event-id. Return 2xx within 5 seconds.
+   Handle UPI out-of-order lifecycle: allow state transition failed -> captured when a verified payment.captured or order.paid arrives after an initial failed attempt. Fulfill only on captured/paid, never authorized.
+   Stripe Webhook Verification:
+   Verify Stripe-Signature on raw bytes via stripe.webhooks.constructEvent(rawBody, sig, STRIPE_WEBHOOK_SECRET) (enforces 300-second replay tolerance). Deduplicate via event.id.
+   Outbound API Idempotency:
+   Razorpay: X-Payout-Idempotency (mandatory since 15 Mar 2025, 4–36 chars), X-Refund-Idempotency, X-Transfer-Idempotency.
+   Stripe: Idempotency-Key (UUID v4 persisted prior to call; reuse identical params within 24h retry window; reconcile via GET/webhooks on 500 or after 24h).
+6. Durable Webhook Inbox & Immutable Double-Entry Ledger
+   Core schema:
+   processed_events(provider TEXT, event_id TEXT, event_type TEXT, processed_at TIMESTAMPTZ, PRIMARY KEY (provider, event_id))
+   accounts(id, code, account_class, normal_side, owner_type, owner_id)
+   journals(id, journal_type, status, effective_at, posted_at, source_type, source_id, idempotency_key UNIQUE, correlation_id, reversal_of REFERENCES journals(id))
+   postings(id, journal_id REFERENCES journals(id), account_id REFERENCES accounts(id), currency_code CHAR(3), direction CHECK (direction IN ('debit','credit')), amount_minor BIGINT CHECK (amount_minor > 0), sequence_no)
+   Single atomic ACID transaction:
+   INSERT INTO processed_events ... ON CONFLICT DO NOTHING RETURNING event_id (if 0 rows, return 200 immediately).
+   Acquire row locks on affected balance projections via SELECT ... FROM account_balances WHERE account_id = ANY($1) ORDER BY account_id FOR UPDATE (deterministic lock order prevents deadlocks).
+   Assert sufficient available funds for debits/payouts.
+   Insert journals + postings and verify SUM(signed_amount_minor) = 0 per currency.
+   Update projections + insert outbox_events row.
+   COMMIT, return 2xx, and dispatch async worker.
+   Restrict runtime DB role from UPDATE/DELETE on journals and postings. Refunds/adjustments must insert new compensating journals referencing reversal_of. Run scheduled reconciliation matching internal journals against PSP settlement files and bank statements.
+   references/database-rls-migrations.md
+   Database Security, PostgreSQL RLS & Zero-Downtime Migrations Reference
+7. Injection Prevention, Roles & Transport TLS
+   Ban Prisma $queryRawUnsafe / $executeRawUnsafe and all string-interpolated SQL. Validate MongoDB/ORM filter inputs with strict primitive schemas (prevent $ne/operator injection); enable Mongoose sanitizeFilter.
+   Role separation:
+   app_owner (NOLOGIN or migration-only role): owns schemas/tables, runs DDL.
+   app_runtime: SELECT, INSERT, UPDATE, DELETE only; NO SUPERUSER, NO BYPASSRLS. Revoke CREATE on public schema; pin search_path.
+   Enforce scram-sha-256 and hostssl in pg_hba.conf; set idle_in_transaction_session_timeout = '60s' and sensible statement_timeout.
+   Production DSN TLS: Always require sslmode=verify-full with explicit sslrootcert (or sslrootcert=system) and channel_binding=require where supported. Never use default prefer or sslmode=require (vulnerable to active MITM).
+8. Multi-Tenant PostgreSQL RLS + PgBouncer Safety
+   Rollout inside ONE transaction (policy first, then enable):
+   CREATE POLICY tenant_isolation ON orders USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid) WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
+   ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
+   ALTER TABLE orders FORCE ROW LEVEL SECURITY;
+   PostgreSQL 15+ views: Always set ALTER VIEW view_name SET (security_invoker = true); so views respect caller RLS.
+   PgBouncer pool_mode = transaction rules:
+   NEVER run session-level SET app.tenant_id (leaks tenant context across pooled connections).
+   NEVER interpolate SET LOCAL with string values (no bind parameter support -> SQLi risk).
+   ALWAYS start an explicit BEGIN transaction and run SELECT set_config('app.tenant_id', $1, true); before tenant queries.
+   Index (tenant_id, ...) with tenant_id as the leading column; verify via EXPLAIN.
+   Fix PgBouncer v1.21+/v1.24 shared generic query plan degradation: ALTER ROLE app_runtime SET plan_cache_mode = force_custom_plan; (or disable driver prepared statements).
+   Remember: UNIQUE constraints bypass RLS (duplicate key errors can leak cross-tenant existence)—scope unique constraints to (tenant_id, ...) where appropriate.
+9. Zero-Downtime Migrations (PostgreSQL)
+   Put SET lock_timeout = '3s'; at top of every migration. Raise statement_timeout ONLY on non-blocking steps (VALIDATE CONSTRAINT, CREATE INDEX CONCURRENTLY).
+   Safe NOT NULL: (1) ADD CONSTRAINT chk CHECK (col IS NOT NULL) NOT VALID -> (2) VALIDATE CONSTRAINT chk -> (3) ALTER COLUMN ... SET NOT NULL (PG 12+ instant) -> (4) DROP CONSTRAINT chk.
+   Safe Foreign Key: Index referencing column first -> ADD CONSTRAINT ... FOREIGN KEY ... NOT VALID -> VALIDATE CONSTRAINT.
+   Safe Index / Unique: Run CREATE [UNIQUE] INDEX CONCURRENTLY outside transaction block (drop INVALID index concurrently if build fails); attach via ADD CONSTRAINT ... UNIQUE USING INDEX.
+   Table Rewrite Traps: Never add a column with a volatile default (gen_random_uuid()), never alter column type directly, never rename/drop an in-use column in one deploy. Use Expand (add nullable) -> Migrate (dual-write + batched backfill LIMIT 5000 FOR UPDATE SKIP LOCKED + read switch) -> Contract (stop old writes, drop old column in later release).
+   references/compliance-india-dpdp.md
+   India Compliance (RBI CoFT, DPDP 2025), PCI DSS 4.0.1 & Logging Reference
+10. RBI Card-on-File Tokenisation (CoFT) & PCI DSS 4.0.1
+    Effective 1 Oct 2022, RBI prohibits entities other than card issuers and card networks from storing actual card PAN, CVV, or expiry in DBs, logs, backups, failed queues, or support tickets.
+    Saved cards: Store only network/issuer token (created strictly after explicit non-pre-ticked customer consent + AFA) plus last 4 digits and issuer name for display/reconciliation. Provide a visible customer option to deregister tokens.
+    PCI DSS 4.0.1 checkout scope (post Jan/Mar 2025 SAQ A FAQ 1588):
+    Hosted Checkout Redirect (SAQ A): Avoids 6.4.3/11.6.1 script monitoring criteria.
+    Embedded Iframe (SAQ A): Requires either merchant 6.4.3/11.6.1 controls OR written confirmation from PCI-compliant PSP.
+    Direct Post / Custom JS Form (SAQ A-EP): Full 6.4.3 (script inventory, CSP/SRI authorization & integrity) and 11.6.1 (tamper/header change alerts every <=7 days).
+    Never route raw PAN through application servers (SAQ D).
+11. India DPDP Act 2023 & DPDP Rules 2025 (Core Duties Effective 13 May 2027)
+    Rule 3 (Consent): Itemized standalone consent notice + audit-logged withdrawal as easy as opt-in.
+    Rule 6 (Reasonable Security Safeguards — up to INR 250 Cr penalty):
+    Encrypt sensitive PII at application layer using Envelope Encryption (KMS KEK wrapping per-record/tenant AES-256-GCM DEK).
+    Enforce server-side role-based access control, regular backups + tested restores, and security clauses with processors.
+    Retain access/traffic/processing logs for at least 1 year.
+    Rule 7 (Breach Notification — up to INR 200 Cr penalty): Maintain queryable access logs and runbook to notify affected users without delay and submit detailed report to Data Protection Board within 72 hours.
+    Rule 8 (Erasure vs Log Retention): Decouple PII tables/DEKs from immutable financial ledgers and security logs so user erasure requests delete/crypto-shred PII without destroying legally mandated 1-year logs or accounting records. Give 48-hour notice before inactivity erasure where applicable.
+    Children (<18, up to INR 200 Cr penalty): Require verifiable parental consent; disable behavioral monitoring/tracking/targeted ads for minors.
+12. OWASP Structured Security Logging & Redaction
+    Format: Structured JSON only (prevents CRLF log injection), UTC millisecond timestamp, trace_id (correlation ID), user_id (not email), event name from OWASP Logging Vocabulary (authn_login_fail, authn_token_reuse, authz_fail, excess_rate_limit_exceeded, sensitive_read), outcome (attempt/success/fail), and severity.
+    Never log: Passwords (including mistyped), JWTs, refresh tokens, session IDs (log truncated hash only if needed), API keys, webhook secrets, DB connection strings, full PAN/CVV, or raw req/res/exception dumps.
+    Defense in code: Wrap secrets in redacting types (SecretStr / custom toJSON returning "[REDACTED]"), disable ORM SQL parameter logging & HTTP wire logs in production, cap logged input sizes, and ship logs to an append-only centralized sink with restricted read access.
+    references/security-audit-tools.md (New 5-Repo Operational Playbook)
+    This fifth reference file covers exact commands, custom YAML rules, suppression schemas, supply-chain pinning rules, and safety guardrails across all five repositories:
+
+Markdown
+
+# Security Audit Playbook: Cloudflare Audit Harness, Gitleaks, Semgrep, Trivy & ZAP
+
+## Table of Contents
+
+1. Cloudflare Multi-Phase Adversarial Audit (`cloudflare/security-audit-skill`)
+2. Gitleaks Secret Scanning (`gitleaks/gitleaks`)
+3. Semgrep SAST & Taint Analysis (`semgrep/semgrep`)
+4. Trivy SCA, IaC, Container & SBOM Scanning (`aquasecurity/trivy`)
+5. ZAP DAST & API Runtime Scanning (`zaproxy/zaproxy`)
+
+---
+
+## 1. Cloudflare Multi-Phase Adversarial Audit (`cloudflare/security-audit-skill`)
+
+- **Installation (Standalone Companion Skill)**:
+  `npx skills add https://github.com/cloudflare/security-audit-skill --skill security-audit`
+
+- **6-Phase State Machine**:
+  1. **Phase 1 (Reconnaissance)**: Map architecture, entry points, trust boundaries, and input surfaces into `architecture.md` and `coverage-ledger.json`. Validate ledger integrity with `validate-coverage-ledger.cjs`.
+  2. **Phase 2 (Coverage-Led Hunting)**: Assign ledger units and domain attack matrices to isolated hunters; run dedicated coverage critics to spot missed trust boundaries.
+  3. **Phase 3 (Adversarial Validation)**: Dispatch every candidate to a fresh verifier subagent with a clean context window ("the agent that checks a finding is never the agent that found it") to trace source-to-sink paths and try to disprove the bug.
+  4. **Phase 4 (Structured Output)**: Write `confirmed`, `needs_validation`, and `rejected` records to `findings.json` and validate against `report-schema.json` using `validate-findings.cjs`.
+  5. **Phase 5 (Independent Record Verification)**: Dispatch fresh verifiers to double-check every `confirmed` and `needs_validation` claim against source code; re-validate `findings.json` after any correction.
+  6. **Phase 6 (Target-Neutral Reporting)**: Parent coordinator (sole writer to shared files) derives `REPORT.md`, `FINDINGS-DETAIL.md`, and `NEEDS-VALIDATION.md` from verified JSON.
+
+- **Three-State Verdict Contract**:
+  - `confirmed`: Complete source-to-sink trace + violated trust boundary + concrete affected resource/principal + bounded observed result.
+  - `needs_validation`: Source-grounded lead blocked by an unresolved runtime/external fact — must record the exact unresolved fact and carry **no severity rating**.
+  - `rejected`: Disproved candidate retained in `findings.json` so subsequent runs do not re-investigate falsified paths.
+
+- **Operational Limits**:
+  - Single-pass LLM audits typically find ~50% of vulnerabilities discovered across repeated additive runs; run multiple passes on critical services.
+  - Never build, run, or fuzz untrusted target code without an OS sandbox (isolated loopback, read-only toolchain mounts, no external network, CPU/RAM/disk caps); otherwise downgrade execution-dependent leads to `needs_validation`.
+
+---
+
+## 2. Gitleaks Secret Scanning (`gitleaks/gitleaks`)
+
+- **Modern Commands (v8.19.0+ — replaces deprecated `detect` and `protect`)**:
+  - Full Git history scan (requires `fetch-depth: 0` in CI):
+    `gitleaks git --no-banner --redact --ignore-gitleaks-allow --report-format sarif --report-path gitleaks.sarif .`
+  - PR commit-range scan:
+    `gitleaks git --no-banner --redact --ignore-gitleaks-allow --log-opts="origin/main..HEAD" .`
+  - Pre-commit staged diff hook:
+    `gitleaks git --pre-commit --staged --redact --no-banner -v`
+  - Working tree / build output scan (e.g., bundled `dist/`):
+    `gitleaks dir --no-banner --redact dist/`
+  - Stream / piped output scan:
+    `git diff --cached | gitleaks stdin --no-banner --redact`
+
+- **Critical Rules**:
+  - Always pass `--ignore-gitleaks-allow` in CI so coding agents cannot silence leaks with inline `gitleaks:allow` comments.
+  - Always pass `--redact` so secrets are never printed into CI logs.
+  - Configure `.gitleaks.toml` with `[extend] useDefault = true` and narrow path-scoped `[[allowlists]]` for test fixtures only. Never allowlist a real credential—rotate and revoke immediately.
+
+---
+
+## 3. Semgrep SAST & Taint Analysis (`semgrep/semgrep`)
+
+- **Core CLI Commands**:
+  - Blocking OWASP + audit scan:
+    `semgrep scan --config p/owasp-top-ten --config p/security-audit --metrics=off --error .`
+  - SARIF artifact for GitHub Code Scanning:
+    `semgrep scan --config auto --metrics=off --sarif --output semgrep.sarif .`
+  - Diff-only PR scan (Community Edition):
+    `semgrep scan --config p/owasp-top-ten --config ./rules/ --baseline-commit origin/main --metrics=off --error .`
+  - Test custom YAML rules against positive (`ruleid:`) and negative (`ok:`) test fixtures:
+    `semgrep scan --test --config ./rules/`
+
+- **Custom Taint Rule Template (`rules/no-raw-sql-taint.yaml`)**:
+
+```yaml
+rules:
+  - id: backend-raw-sql-taint
+    mode: taint
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: Untrusted request input flows into unsafe raw SQL execution. Use parameterized queries instead.
+    pattern-sources:
+      - pattern: req.body
+      - pattern: req.query
+      - pattern: req.params
+    pattern-sanitizers:
+      - pattern: parseInt(...)
+      - pattern: z.string().uuid().parse(...)
+    pattern-sinks:
+      - pattern: prisma.$queryRawUnsafe(...)
+      - pattern: prisma.$executeRawUnsafe(...)
+```
+
+- **Engine Boundary**: Semgrep Community Edition (LGPL 2.1) performs **intraprocedural** taint analysis (within one function/method). Use Semgrep Pro (`--pro` / `interfile: true`) or Cloudflare-style multi-phase AI auditing for cross-file data flows. Avoid referencing renamed or retired registry rule packs (Semgrep aborts before scanning if any pack fails to load).
+
+---
+
+## 4. Trivy SCA, IaC, Container & SBOM Scanning (`aquasecurity/trivy`)
+
+- **Two-Pass CI Pattern (Audit Artifact + Strict Gate)**:
+  - Pass 1 (Complete SARIF evidence, non-blocking):
+    `trivy fs --scanners vuln,secret,misconfig --format sarif --output trivy-fs.sarif --exit-code 0 .`
+  - Pass 2 (Blocking PR gate on fixable HIGH/CRITICAL):
+    `trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .`
+
+- **IaC, Container & SBOM Commands**:
+  - IaC (Terraform, Kubernetes, Dockerfiles, Helm):
+    `trivy config --severity HIGH,CRITICAL --exit-code 1 ./infra`
+  - Built container image:
+    `trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 local/app:ci`
+  - Generate CycloneDX SBOM and rescan stored release SBOMs:
+    `trivy image --format cyclonedx --output sbom.cdx.json local/app:ci`
+    `trivy sbom --severity HIGH,CRITICAL --exit-code 1 sbom.cdx.json`
+
+- **Suppression Hygiene (`.trivyignore.yaml`)**:
+
+```yaml
+vulnerabilities:
+  - id: CVE-2026-12345
+    paths:
+      - "usr/lib/libssl.so.3"
+    expired_at: 2026-12-31
+    statement: Vulnerable code path unreachable; awaiting upstream base image patch (SEC-104).
+```
+
+- **Mandatory Supply-Chain Pinning (Post-March 2026 CVE-2026-33634 Incident)**:
+  - Never use floating tags (`:latest`, `@v0`, `@master`) for Trivy containers or GitHub Actions (`aquasecurity/trivy-action`, `setup-trivy`) inside privileged CI workflows.
+  - Pin exact container image digests (`aquasec/trivy:<ver>@sha256:<digest>`), exact verified CLI release binaries, and full reviewed GitHub Action commit SHAs. Protect `.github/workflows/*.yml` and `trivy.yaml` via `CODEOWNERS`.
+
+---
+
+## 5. ZAP DAST & API Runtime Scanning (`zaproxy/zaproxy`)
+
+- **Container Image**: `ghcr.io/zaproxy/zaproxy:stable` (pin by immutable digest in CI; mount workspace at `/zap/wrk/:rw`).
+
+- **Scan Modes & Commands**:
+  - Passive PR Baseline (no active attacks):
+    `docker run --rm -v "$(pwd):/zap/wrk/:rw" -t ghcr.io/zaproxy/zaproxy:stable zap-baseline.py -t https://staging.example.com -c .zap/rules.tsv -r baseline-report.html`
+  - OpenAPI / GraphQL API Scan (staging only; pass `-S` for passive-only safe mode):
+    `docker run --rm -v "$(pwd):/zap/wrk/:rw" -e ZAP_AUTH_HEADER_VALUE="Bearer $API_TOKEN" -e ZAP_AUTH_HEADER_SITE="api.staging.example.com" -t ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py -t https://api.staging.example.com/openapi.json -f openapi -c .zap/api-rules.tsv -r api-report.html`
+  - Declarative Automation Framework Plan (`spider`, `spiderAjax`, `passiveScan-wait`, `openapi`, `activeScan`, `alertFilter`, `report`):
+    `docker run --rm -v "$(pwd):/zap/wrk/:rw" -e TARGET_URL="$TARGET_URL" -t ghcr.io/zaproxy/zaproxy:stable zap.sh -cmd -autorun /zap/wrk/zap.yaml`
+
+- **Exit Codes**:
+  - Packaged scripts (`zap-baseline.py`, `zap-api-scan.py`, `zap-full-scan.py`): `0` = pass, `1` = at least one `FAIL`, `2` = `WARN` only, `3` = other error / unreachable target.
+  - Automation Framework (`-cmd -autorun`): `0` = clean, `1` = error, `2` = warnings.
+
+- **Mandatory Safety & Triage Rules**:
+  - Require explicit written authorization and defined scope before running any scan.
+  - Run `zap-full-scan.py` and active `zap-api-scan.py` ONLY against dedicated disposable staging environments — never against production.
+  - Exclude logout, delete-account, and payment endpoints in `.zap/rules.tsv` (`* OUTOFSCOPE https://staging.example.com/logout.*`) and Automation Framework `excludePaths`.
+  - Pass scan user credentials via CI environment secrets (never hardcode in YAML); never use Forced User Mode in automation; keep alpha rules (`-a`) out of blocking gates.
+  - Never treat a clean ZAP report as proof of security — pair DAST with Semgrep + Cloudflare-style adversarial auditing for BOLA and business logic flaws.
+
+2. Deterministic Security Guardrail Hook (.claude/settings.json + Python Guard)
+   Skill instructions guide Claude, while PreToolUse hooks deterministically block hardcoded live keys (sk-, sk*live*, rzp*live*, whsec*, AKIA, ghp*, xoxb-), .env file access, $queryRawUnsafe, and dangerous bash/SQL commands before execution. Keep one important caveat in mind: regex-based hooks serve as a fast defense-in-depth guardrail rather than an absolute security boundary—clever shell quoting or eval can bypass regexes, and @file references can bypass PreToolUse; combine hooks alongside Claude Code permission deny rules (e.g., .env, _.pem, _.key), sandboxing/containers, and CI gates.
+
+File 1: .claude/settings.json (setting "onFailure": "block" in Claude Code v2.1.295+ ensures the hook remains fail-closed even if the script is missing or crashes):
+JSON
+{
+"hooks": {
+"PreToolUse": [
+{
+"matcher": "Write|Edit|Bash|Read",
+"hooks": [
+{
+"type": "command",
+"command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/backend-security-guard.py\"",
+"timeout": 10,
+"onFailure": "block"
+}
+]
+}
+]
+}
+}
+File 2: .claude/hooks/backend-security-guard.py (pure Python stdlib, exit 2 fail-closed blocking):
+Python
+#!/usr/bin/env python3
+"""Fail-closed PreToolUse security guardrail for Claude Code backend work."""
+import json
+import re
+import sys
+
+CRITICAL*PATTERNS = [
+(r"\b(sk-[A-Za-z0-9]{16,}|sk_live*|rk*live*|whsec*[A-Za-z0-9]{16,}|rzp_live*[A-Za-z0-9]+|AKIA[0-9A-Z]{16}|ghp\_[A-Za-z0-9]{20,}|xoxb-[A-Za-z0-9-]+)\b",
+"Hardcoded live secret/API key detected. Load secrets from env/KMS, never commit or write literals."),
+(r"\$queryRawUnsafe|\$executeRawUnsafe",
+"Prisma _RawUnsafe is banned. Use parameterized $queryRaw tagged templates instead."),
+(r"sslmode\s_=\s*(disable|allow|prefer|require)\b",
+"Insecure PostgreSQL sslmode detected. Production connections must use sslmode=verify-full with CA verification."),
+(r"alg[\"']?\s*[:=]\s*[\"']none[\"']",
+"JWT alg=none is strictly prohibited."),
+(r"localStorage\.setItem\([^)]*(token|jwt|refresh|auth)",
+"Do not store auth/refresh tokens in browser localStorage. Use HttpOnly \_\_Host- cookies / BFF."),
+]
+
+DANGEROUS_BASH = [
+(r"(^|\s)(rm\s+-[a-zA-Z]*r[a-zA-Z]*f|git\s+push\s+._--force|curl\s+[^|]+\|\s_(ba)?sh)",
+"Destructive or pipe-to-shell Bash command blocked."),
+(r"\b(DROP\s+TABLE|TRUNCATE\s+TABLE)\b",
+"Destructive SQL blocked. Follow zero-downtime Expand-Contract migrations."),
+]
+
+SECRET_FILE_RE = re.compile(r"(^|/)\.env($|\.(?!example$|sample$|template$))", re.IGNORECASE)
+
+def block(reason: str) -> None:
+print(f"SECURITY GUARD BLOCKED: {reason}", file=sys.stderr)
+sys.exit(2)
+
+def main() -> None:
+try:
+payload = json.load(sys.stdin)
+except Exception as exc:
+block(f"Invalid hook JSON payload ({exc}); failing closed.")
+
+    tool = payload.get("tool_name", "")
+    tool_input = payload.get("tool_input", {}) or {}
+
+    if tool == "Read":
+        path = str(tool_input.get("file_path", ""))
+        if SECRET_FILE_RE.search(path):
+            block(f"Reading secret file '{path}' is blocked. Inspect .env.example instead.")
+
+    elif tool in ("Write", "Edit"):
+        path = str(tool_input.get("file_path", ""))
+        content = str(tool_input.get("content", "") or tool_input.get("new_string", ""))
+        if SECRET_FILE_RE.search(path):
+            block(f"Writing to secret env file '{path}' is blocked.")
+        for pattern, msg in CRITICAL_PATTERNS:
+            if re.search(pattern, content, re.IGNORECASE):
+                block(msg)
+
+    elif tool == "Bash":
+        cmd = str(tool_input.get("command", ""))
+        for pattern, msg in DANGEROUS_BASH:
+            if re.search(pattern, cmd, re.IGNORECASE):
+                block(msg)
+
+    sys.exit(0)
+
+if **name** == "**main**":
+main()
+
+3. Automated Verification Gate Script (scripts/security-gate.sh)
+   Save this upgraded script to .claude/skills/backend-security-architecture/scripts/security-gate.sh so Claude Code and your CI pipeline deterministically execute fail-closed checks across Gitleaks (git + dir + --ignore-gitleaks-allow), Semgrep (OWASP + Security Audit + custom ./rules/), Trivy (fs + config), OSV-Scanner, and optionally a ZAP passive baseline on authorized staging URLs:
+
+Bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "[1/5] Running Gitleaks secret scans (git history + working tree, ignoring inline allow comments)..."
+if command -v gitleaks >/dev/null 2>&1; then
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+gitleaks git --no-banner --redact --ignore-gitleaks-allow .
+fi
+gitleaks dir --no-banner --redact .
+else
+echo "ERROR: gitleaks not installed (fail-closed)." >&2
+exit 1
+fi
+
+echo "[2/5] Running Semgrep SAST (OWASP Top 10 + Security Audit + custom rules if present)..."
+if command -v semgrep >/dev/null 2>&1; then
+SEMGREP_ARGS=(--config p/owasp-top-ten --config p/security-audit --metrics=off --error)
+if [ -d "./rules" ]; then
+semgrep scan --test --config ./rules/
+SEMGREP_ARGS+=(--config ./rules/)
+fi
+semgrep scan "${SEMGREP_ARGS[@]}" .
+else
+echo "ERROR: semgrep not installed (fail-closed)." >&2
+exit 1
+fi
+
+echo "[3/5] Running Trivy filesystem & IaC scan (two-pass SARIF + HIGH/CRITICAL fixable gate)..."
+if command -v trivy >/dev/null 2>&1; then
+trivy fs --scanners vuln,secret,misconfig --format sarif --output trivy-fs.sarif --exit-code 0 .
+trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
+if [ -d "./infra" ]; then
+trivy config --severity HIGH,CRITICAL --exit-code 1 ./infra
+fi
+else
+echo "ERROR: trivy not installed (fail-closed)." >&2
+exit 1
+fi
+
+echo "[4/5] Running OSV-Scanner dependency vulnerability check (optional complement to Trivy)..."
+if command -v osv-scanner >/dev/null 2>&1; then
+osv-scanner scan -r .
+else
+echo "INFO: osv-scanner not installed; dependency coverage handled by Trivy fs."
+fi
+
+echo "[5/5] Running optional ZAP passive baseline scan (only when ZAP_TARGET_URL is explicitly set)..."
+if [ -n "${ZAP_TARGET_URL:-}" ]; then
+if command -v docker >/dev/null 2>&1; then # Pin ZAP_IMAGE to an immutable sha256 digest in CI (e.g., ghcr.io/zaproxy/zaproxy@sha256:...)
+ZAP_IMAGE="${ZAP_IMAGE:-ghcr.io/zaproxy/zaproxy:stable}"
+    ZAP_RULES_FLAG=()
+    if [ -f ".zap/rules.tsv" ]; then
+      ZAP_RULES_FLAG=(-c .zap/rules.tsv)
+    fi
+    docker run --rm -v "$(pwd):/zap/wrk/:rw" -t "${ZAP_IMAGE}" \
+      zap-baseline.py -t "${ZAP_TARGET_URL}" "${ZAP_RULES_FLAG[@]}" -r zap-baseline-report.html
+else
+echo "ERROR: ZAP_TARGET_URL is set, but docker is not available (fail-closed)." >&2
+exit 1
+fi
+else
+echo "INFO: ZAP_TARGET_URL not set; skipping runtime passive DAST check."
+fi
+
+echo "All deterministic security gates passed."
+
+4. Setup, Validation, and PR Code Review Integration
+   Follow these 7 exact steps to activate and verify this skill, audit tools, and guardrails inside your repository:
+
+Create Directories & Permissions: create .claude/skills/backend-security-architecture/references/, scripts/, and .claude/hooks/ folders, save the files provided above, and run chmod +x .claude/hooks/backend-security-guard.py .claude/skills/backend-security-architecture/scripts/security-gate.sh.
+Optional Companion Install (cloudflare/security-audit-skill): If you wish to separately install Cloudflare's full standalone 6-phase subagent harness, run npx skills add https://github.com/cloudflare/security-audit-skill --skill security-audit (requires Node.js for its zero-dependency .cjs schema validators).
+Test the Hook Offline First: Before starting Claude, pipe fake unsafe payloads into stdin to confirm exit code 2 is returned: echo '{"tool_name":"Write","tool_input":{"file_path":"api/pay.ts","content":"const k = \"rzp_live_1234567890\";"}}' | python3 .claude/hooks/backend-security-guard.py (expects exit 2 + block message).
+Validate Frontmatter & Reload: Run claude plugin validate .claude/skills in the terminal (or open-standard skills-ref validate .claude/skills/backend-security-architecture) to ensure no silent YAML syntax errors exist; if a Claude Code session is already active, run /reload-skills and verify registered guards using /hooks.
+Test Triggering Both Ways (Should-Trigger vs Near-Miss): Test 4 should-trigger prompts (e.g., "Add a Razorpay payment webhook endpoint with Prisma", "Build email+password login with refresh tokens", "Add multi-tenant RLS migration on orders table", "Run a full security audit on our backend API and auth code") alongside 2 should-not-trigger near-misses (e.g., "Center the pricing card button in Tailwind CSS", "Write README copy for our landing page") to verify the skill neither under-triggers nor over-triggers.
+Verify Scanners Actually Fire: Prior to adoption, test each scanner against a known-bad synthetic case to confirm CI fails as expected—a fake secret on a throwaway branch for Gitleaks, semgrep scan --test for Semgrep, a pinned vulnerable test lockfile for Trivy, and a missing header on staging for ZAP.
+Audit Skill Health & PR Code Reviews (REVIEW.md): In Claude Code v2.1.283+, run /doctor prompt-audit to confirm no conflicting instructions exist between CLAUDE.md and SKILL.md, and monitor token footprint and trigger frequency with /skill-doctor. For automated PR audits, include @.claude/skills/backend-security-architecture/SKILL.md on a standalone line inside REVIEW.md at the repository root (on a protected branch)—because our updated SKILL.md is well within the 30,000-byte limit, Code Review will automatically audit changes against these backend security invariants on every PR. (Note: REVIEW.md reads only the SKILL.md body, not frontmatter—all our rules are already self-contained within the body.)
