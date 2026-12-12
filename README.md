@@ -1,6 +1,6 @@
 # Fullstack AI Skills & Engineering Guardrails
 
-A curated collection of production-grade **AI Coding Agent Skills (`SKILL.md`)**, deterministic **fail-closed hooks**, and **reference playbooks** designed for full-stack software engineering with **Claude Code**, **Claude.ai**, **Antigravity**, **Cursor**, and **OpenAI Codex**.
+A curated collection of production-grade **AI Coding Agent Skills (`SKILL.md`)**, deterministic **fail-closed hooks**, and **reference playbooks** designed for full-stack software engineering with **Claude Code**, **Claude.ai**, **Antigravity**, **Cursor**, and **OpenAI Codex** please read all the files for you safety.
 
 Instead of relying purely on advisory prompts that AI agents can overlook during long sessions, each skill pairs structured engineering workflows with deterministic guardrails, verification scripts, and real-world compliance standards.
 
